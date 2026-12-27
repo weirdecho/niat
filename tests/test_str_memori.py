@@ -187,6 +187,23 @@ tampil xs[0]
     assert r.stdout.splitlines() == ["panjang_sekali_awal", "kedua", "BARU"]
 
 
+def test_foreach_mutasi_lewat_pinjam(tmp_path):
+    kode = '''tugas ganti_nol(arr)
+    arr[0] = "BARU"
+selesai
+
+xs = ["panjang_sekali_awal", "kedua"]
+untuk setiap k di xs
+    ganti_nol(hutang ubah xs)
+    tampil k
+selesai
+tampil xs[0]
+'''
+    exe = bangun(tmp_path, kode, "-O1")
+    r = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+    assert r.stdout.splitlines() == ["panjang_sekali_awal", "kedua", "BARU"]
+
+
 def rss_kb(pid):
     for baris in Path(f"/proc/{pid}/status").read_text().splitlines():
         if baris.startswith("VmRSS:"):

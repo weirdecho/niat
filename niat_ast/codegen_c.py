@@ -179,7 +179,9 @@ def _menulis(node, nama: str, cek_call: bool = False) -> bool:
     if isinstance(node, A.IndexAssign) and isinstance(node.target, A.Var) and node.target.name == nama:
         return True
     if cek_call and isinstance(node, A.Call) and any(
-        isinstance(a, A.Var) and a.name == nama for a in node.args
+        (isinstance(a, A.Var) and a.name == nama)
+        or (isinstance(a, (A.Borrow, A.Move)) and a.target == nama)
+        for a in node.args
     ):
         return True
     if dataclasses.is_dataclass(node):
