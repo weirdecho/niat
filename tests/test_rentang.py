@@ -48,3 +48,24 @@ def test_rentang(tmp_path):
     jalan([sys.executable, niat, "--build", str(f), "-o", str(tmp_path / "r")], tmp_path)
     assert jalan([str(tmp_path / "r")], tmp_path) == HARAP
     jalan([sys.executable, niat, "--wasm", str(f), "-o", str(tmp_path / "r.wasm")], tmp_path)
+
+
+def test_rentang_tidak_bentrok_namespace(tmp_path):
+    niat = os.path.join(ROOT, "niat.py")
+    kasus = [
+        ("r2_1", "niat_r2_1_n", 999),
+        ("r1", "niat_r1_n", 999),
+        ("ur2_1", "_niat_r2_1_n", 777),
+        ("ur1", "_niat_r1_n", 777),
+        ("ur2_1_a", "_niat_r2_1_akhir", 888),
+        ("ur1_a", "_niat_r1_akhir", 888),
+    ]
+    for label, nama, nilai in kasus:
+        src = f"{nama} = {nilai}\nuntuk i dari 1 sampai 3\n    tampil i\nselesai\ntampil {nama}\n"
+        harap = f"1\n2\n3\n{nilai}\n"
+        f = tmp_path / f"{label}.nt"
+        f.write_text(src, encoding="utf-8")
+        assert jalan([sys.executable, niat, str(f)], tmp_path) == harap, f"PY gagal: {label}"
+        bin_p = tmp_path / label
+        jalan([sys.executable, niat, "--build", str(f), "-o", str(bin_p)], tmp_path)
+        assert jalan([str(bin_p)], tmp_path) == harap, f"C gagal: {label}"
