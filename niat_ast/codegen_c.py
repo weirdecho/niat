@@ -169,17 +169,21 @@ def _collect_loop_info(stmts: List[object], assigned: Set[str], used_in_mod: Set
 _RAII_HEAP_TYPES = ("list_double", "list_long", "list_str", "dict")
 
 
-def _menulis(node, nama: str) -> bool:
-    """True kalau blok ini mengisi ulang atau menulis elemen variabel 'nama'."""
+def _menulis(node, nama: str, cek_call: bool = False) -> bool:
+    """True kalau blok ini mengisi ulang, menulis elemen, atau (bila cek_call) meneruskan 'nama' ke fungsi."""
     import dataclasses
     if isinstance(node, (list, tuple)):
-        return any(_menulis(c, nama) for c in node)
+        return any(_menulis(c, nama, cek_call) for c in node)
     if isinstance(node, A.Assign) and node.name == nama:
         return True
     if isinstance(node, A.IndexAssign) and isinstance(node.target, A.Var) and node.target.name == nama:
         return True
+    if cek_call and isinstance(node, A.Call) and any(
+        isinstance(a, A.Var) and a.name == nama for a in node.args
+    ):
+        return True
     if dataclasses.is_dataclass(node):
-        return any(_menulis(getattr(node, f.name), nama) for f in dataclasses.fields(node))
+        return any(_menulis(getattr(node, f.name), nama, cek_call) for f in dataclasses.fields(node))
     return False
 
 
@@ -1441,7 +1445,11 @@ class CCodeGen:
                     # variabelnya diisi ulang, atau menutupi variabel milik di luar.
                     bayangan = node.var in self._str_milik
                     milik = not self.wasm and elem_t == "str" and (
-                        bayangan or _menulis(node.body, node.var) or _menulis(node.body, lname))
+                        bayangan
+                        or _menulis(node.body, node.var)
+                        or _menulis(node.body, lname, cek_call=True)
+                        or (node.iterable.name != lname and _menulis(node.body, node.iterable.name, cek_call=True))
+                    )
                     if not milik:
                         self._emit_loop(header, node.body, out, loop_scope, promoted, loop_ren, indent, ret_type,
                                         awal=[f"{indent}    {elem_c} {node.var} = {elem};"])
