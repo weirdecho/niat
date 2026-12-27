@@ -187,6 +187,23 @@ tampil xs[0]
     assert r.stdout.splitlines() == ["panjang_sekali_awal", "kedua", "BARU"]
 
 
+def test_foreach_mutasi_lewat_pinjam(tmp_path):
+    kode = '''tugas ganti_nol(arr)
+    arr[0] = "BARU"
+selesai
+
+xs = ["panjang_sekali_awal", "kedua"]
+untuk setiap k di xs
+    ganti_nol(hutang ubah xs)
+    tampil k
+selesai
+tampil xs[0]
+'''
+    exe = bangun(tmp_path, kode, "-O1")
+    r = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+    assert r.stdout.splitlines() == ["panjang_sekali_awal", "kedua", "BARU"]
+
+
 def rss_kb(pid):
     for baris in Path(f"/proc/{pid}/status").read_text().splitlines():
         if baris.startswith("VmRSS:"):
@@ -228,3 +245,122 @@ def test_rss_server_datar(tmp_path):
     finally:
         srv.kill()
         srv.wait()
+
+
+def test_longjmp_tidak_bocor_string(tmp_path):
+    kode = '''tugas pecah(n)
+    s = "halo-" + n + "-xxxxxxxxxxxxxxxxxxxxxxxx"
+    t = s + "-salinan"
+    x = angka("bukan_angka")
+    kembali t + x
+selesai
+
+tugas jalankan(batas)
+    i = 0
+    gagal = 0
+    selama i < batas
+        i += 1
+        coba
+            pecah(i)
+        tangkap
+            gagal += 1
+        selesai
+    selesai
+    kembali gagal
+selesai
+
+tampil jalankan({n})
+'''
+    def ukur_uordblks(n):
+        c_src = transpile_ast_to_c(kode.format(n=n))
+        c_src = '#include <malloc.h>\n' + c_src
+        needle = '    niat_tmp_lepas(0);\n    return 0;'
+        assert c_src.count(needle) == 1
+        c_src = c_src.replace(
+            needle,
+            '    niat_tmp_lepas(0);\n    fprintf(stderr, "uord=%zu\\n", mallinfo2().uordblks);\n    return 0;',
+            1,
+        )
+        d = tmp_path / f"n{n}"
+        d.mkdir()
+        (d / "p.c").write_text(c_src, encoding="utf-8")
+        subprocess.run(["gcc", "-O2", "p.c", "-o", "p", "-lm"], cwd=d, check=True, capture_output=True)
+        r = subprocess.run([str(d / "p")], capture_output=True, text=True, check=True, timeout=30)
+        assert r.stdout.strip() == str(n)
+        for line in r.stderr.splitlines():
+            if line.startswith("uord="):
+                return int(line.split("=")[1])
+        raise AssertionError(f"uordblks tidak ditemukan di stderr: {r.stderr!r}")
+
+    u_kecil = ukur_uordblks(2000)
+    u_besar = ukur_uordblks(20000)
+    assert u_besar - u_kecil < 65536, f"bocor longjmp: 2000={u_kecil}, 20000={u_besar}"
+
+
+def test_foreach_reassign_snapshot(tmp_path):
+    kode = '''xs = ["a", "b"]
+untuk setiap x di xs
+    tampil x
+    xs = ["x", "y", "z"]
+selesai
+tampil panjang(xs)
+
+tugas uji_ret()
+    ys = ["satu", "dua"]
+    untuk setiap y di ys
+        ys = ["lain"]
+        jika y == "dua"
+            kembali y
+        selesai
+    selesai
+    kembali ""
+selesai
+tampil uji_ret()
+
+tugas uji_bc()
+    ns = [1, 2, 3, 4]
+    tot = 0
+    untuk setiap n di ns
+        ns = [99, 100]
+        jika n == 2
+            lanjut
+        selesai
+        jika n == 4
+            berhenti
+        selesai
+        tot += n
+    selesai
+    kembali tot
+selesai
+tampil uji_bc()
+'''
+    p_niat = tmp_path / "snap.niat"
+    p_niat.write_text(kode, encoding="utf-8")
+    r_py = subprocess.run([sys.executable, "niat.py", str(p_niat)], capture_output=True, text=True, check=True)
+    out_py = r_py.stdout.strip()
+    assert out_py == "a\nb\n3\ndua\n4", f"PY tidak sesuai: {out_py!r}"
+
+    c_src = transpile_ast_to_c(kode)
+    (tmp_path / "snap.c").write_text(c_src, encoding="utf-8")
+    subprocess.run(["gcc", "-O2", "snap.c", "-o", "snap", "-lm"], cwd=tmp_path, check=True, capture_output=True)
+    r_c = subprocess.run([str(tmp_path / "snap")], capture_output=True, text=True, check=True)
+    assert r_c.stdout.strip() == out_py
+
+    # Pastikan codegen --wasm untuk mutasi list angka tetap valid (tidak pakai free/niat_str_list_push).
+    kode_num = '''tugas uji_wasm()
+    ns = [1, 2, 3]
+    tot = 0
+    untuk setiap n di ns
+        ns = [10, 20]
+        jika n == 2
+            kembali tot
+        selesai
+        tot += n
+    selesai
+    kembali tot
+selesai
+'''
+    w_src = transpile_ast_to_c(kode_num, wasm=True)
+    assert "niat_free(" in w_src and "niat_str_list_push" not in w_src
+
+
