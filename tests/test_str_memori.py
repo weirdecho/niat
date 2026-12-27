@@ -1,4 +1,5 @@
 """Kepemilikan string native: aman (ASan/UBSan + LeakSanitizer) dan RSS datar."""
+import os
 import shutil
 import socket
 import subprocess
@@ -145,12 +146,15 @@ def test_rss_server_datar(tmp_path):
     exe = bangun(tmp_path, SERVER.format(port=port), "-O2")
     srv = subprocess.Popen([str(exe)])
     try:
+        c = None
         for _ in range(100):
             try:
                 c = socket.create_connection(("127.0.0.1", port), 3)
                 break
             except OSError:
                 time.sleep(0.05)
+        if c is None:
+            raise RuntimeError(f"server gagal siap di port {port}")
         req = f"GET /{'x' * 500} HTTP/1.1\r\n\r\nGET /api HTTP/1.1\r\n\r\n".encode()
 
         def putaran(n):
@@ -160,11 +164,12 @@ def test_rss_server_datar(tmp_path):
                 while not data.endswith(b'"}'):
                     data += c.recv(65536)
 
+        ringan = os.environ.get("NIAT_LIGHT_TESTS") == "1"
         with c:
-            putaran(2000)          # pemanasan
+            putaran(100 if ringan else 2000)          # pemanasan
             awal = rss_kb(srv.pid)
-            for _ in range(3):
-                putaran(5000)      # bocor 500 byte/req akan menambah ~5 MB per putaran
+            for _ in range(1 if ringan else 3):
+                putaran(200 if ringan else 5000)      # bocor 500 byte/req akan menambah ~5 MB per putaran
                 assert rss_kb(srv.pid) - awal < 512
     finally:
         srv.kill()
