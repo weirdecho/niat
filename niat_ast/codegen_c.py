@@ -917,7 +917,7 @@ class CCodeGen:
                             esz = "sizeof(long)" if at == "list_long" else ("sizeof(char*)" if at == "list_str" else "sizeof(double)")
                             return f"niat_wasm_ptr_len((const void*){anm}, (unsigned int){esz})"
                         return self._list_len(anm)
-                return f"niat_jumlah({self._emit_to_str(a[0], scope, promoted, rename)})"
+                return f"niat_str_len({self._emit_to_str(a[0], scope, promoted, rename)})"
             if not self.wasm and nm in self.info.funcs:
                 fsig = self.info.funcs[nm]
                 call_args = []
@@ -1625,7 +1625,15 @@ static void niat_str_tambah(char** slot, const char* v) {
 
 '''
 
-_TEKS_C = r'''static long niat_cari(const char* teks, const char* kata) {
+_TEKS_C = r'''static long niat_str_len(const char* s) {
+    if (!s) return 0L;
+    long n = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) n++;
+    return n;
+}
+
+static long niat_cari(const char* teks, const char* kata) {
     const char* p = strstr(teks, kata);
     if (!p) return -1L;
     long pos = 0;
