@@ -245,3 +245,54 @@ def test_rss_server_datar(tmp_path):
     finally:
         srv.kill()
         srv.wait()
+
+
+def test_longjmp_tidak_bocor_string(tmp_path):
+    kode = '''tugas pecah(n)
+    s = "halo-" + n + "-xxxxxxxxxxxxxxxxxxxxxxxx"
+    t = s + "-salinan"
+    x = angka("bukan_angka")
+    kembali t + x
+selesai
+
+tugas jalankan(batas)
+    i = 0
+    gagal = 0
+    selama i < batas
+        i += 1
+        coba
+            pecah(i)
+        tangkap
+            gagal += 1
+        selesai
+    selesai
+    kembali gagal
+selesai
+
+tampil jalankan({n})
+'''
+    def ukur_uordblks(n):
+        c_src = transpile_ast_to_c(kode.format(n=n))
+        c_src = '#include <malloc.h>\n' + c_src
+        needle = '    niat_tmp_lepas(0);\n    return 0;'
+        assert c_src.count(needle) == 1
+        c_src = c_src.replace(
+            needle,
+            '    niat_tmp_lepas(0);\n    fprintf(stderr, "uord=%zu\\n", mallinfo2().uordblks);\n    return 0;',
+            1,
+        )
+        d = tmp_path / f"n{n}"
+        d.mkdir()
+        (d / "p.c").write_text(c_src, encoding="utf-8")
+        subprocess.run(["gcc", "-O2", "p.c", "-o", "p", "-lm"], cwd=d, check=True, capture_output=True)
+        r = subprocess.run([str(d / "p")], capture_output=True, text=True, check=True, timeout=30)
+        assert r.stdout.strip() == str(n)
+        for line in r.stderr.splitlines():
+            if line.startswith("uord="):
+                return int(line.split("=")[1])
+        raise AssertionError(f"uordblks tidak ditemukan di stderr: {r.stderr!r}")
+
+    u_kecil = ukur_uordblks(2000)
+    u_besar = ukur_uordblks(20000)
+    assert u_besar - u_kecil < 65536, f"bocor longjmp: 2000={u_kecil}, 20000={u_besar}"
+
