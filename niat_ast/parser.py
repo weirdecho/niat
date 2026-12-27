@@ -38,6 +38,7 @@ class Parser:
     def __init__(self, tokens: List[Token]):
         self.tokens = tokens
         self.pos = 0
+        self._dipakai = None
 
     @property
     def cur(self) -> Token:
@@ -89,7 +90,16 @@ class Parser:
         self.advance()
         self.expect_eol()
         pos = dict(line=kw.line, col=kw.col)
-        n, batas = f"niat_r{kw.line}_{kw.col}_n", f"niat_r{kw.line}_{kw.col}_akhir"
+        if self._dipakai is None:
+            self._dipakai = {t.value for t in self.tokens if t.kind == "IDENT"}
+        prefix = "_niat_r"
+        k = 0
+        while (f"{prefix}{kw.line}_{kw.col}_n" in self._dipakai
+               or f"{prefix}{kw.line}_{kw.col}_akhir" in self._dipakai):
+            k += 1
+            prefix = f"_niat_r{k}_"
+        n, batas = f"{prefix}{kw.line}_{kw.col}_n", f"{prefix}{kw.line}_{kw.col}_akhir"
+        self._dipakai.update((n, batas))
         satu = IntLit(value=1, **pos)
         kepala = [
             Assign(name=n, op="+=", value=satu, **pos),
