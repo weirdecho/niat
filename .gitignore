@@ -7,3 +7,4 @@ kasir_dinamis
 bench
 niat_info
 !*.nt
+!niat_ast/http_runtime.c
