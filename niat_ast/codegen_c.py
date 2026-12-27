@@ -1460,8 +1460,33 @@ class CCodeGen:
                     fi = self.next_id("fi")
                     elem_t = "str" if lt == "list_str" else ("long" if lt == "list_long" else "double")
                     elem_c = "char*" if elem_t == "str" else ("long" if elem_t == "long" else "double")
-                    header = f"for (long {fi} = 0; {fi} < {self._list_len(lname)}; {fi}++)"
-                    elem = f"{self._list_data(lname)}[{fi}]"
+                    mutasi_list = (
+                        _menulis(node.body, lname, cek_call=True)
+                        or (node.iterable.name != lname and _menulis(node.body, node.iterable.name, cek_call=True))
+                    )
+                    pakai_snap = mutasi_list and not (self.wasm and elem_t == "str")
+                    snap = None
+                    if pakai_snap:
+                        snap = self.next_id("sn")
+                        sni = self.next_id("sni")
+                        push_fn = (
+                            "niat_str_list_push" if lt == "list_str"
+                            else ("niat_long_list_push" if lt == "list_long" else "niat_list_push")
+                        )
+                        cast_e = "" if elem_t == "str" else f"({elem_c})"
+                        out.append(f"{indent}{{ {elem_c}* {snap} = NULL; long {snap}_len = 0; long {snap}_cap = 0;")
+                        out.append(
+                            f"{indent}for (long {sni} = 0; {sni} < {self._list_len(lname)}; {sni}++) "
+                            f"{push_fn}(&{snap}, &{snap}_len, &{snap}_cap, {cast_e}({self._list_data(lname)}[{sni}]));"
+                        )
+                        self._cur_raii_vars.append((snap, lt))
+                        src_len = f"{snap}_len"
+                        src_data = snap
+                    else:
+                        src_len = self._list_len(lname)
+                        src_data = self._list_data(lname)
+                    header = f"for (long {fi} = 0; {fi} < {src_len}; {fi}++)"
+                    elem = f"{src_data}[{fi}]"
                     loop_scope = dict(scope)
                     loop_scope[node.var] = elem_t
                     loop_ren = {k: v for k, v in rename.items() if k != node.var}
@@ -1471,8 +1496,7 @@ class CCodeGen:
                     milik = not self.wasm and elem_t == "str" and (
                         bayangan
                         or _menulis(node.body, node.var)
-                        or _menulis(node.body, lname, cek_call=True)
-                        or (node.iterable.name != lname and _menulis(node.body, node.iterable.name, cek_call=True))
+                        or mutasi_list
                     )
                     if not milik:
                         self._emit_loop(header, node.body, out, loop_scope, promoted, loop_ren, indent, ret_type,
@@ -1502,6 +1526,10 @@ class CCodeGen:
                             out.append(f"{indent}if ({fe_pushed}) _niat_scope_top = {fe_sc}.prev;")
                         out.append(f"{indent}niat_str_buang(&{node.var}); }} }}")
                         self._str_milik = simpan
+                    if pakai_snap and snap:
+                        self._cur_raii_vars.pop()
+                        out.append(self._emit_free_var(snap, lt, indent))
+                        out.append(f"{indent}}}")
 
             elif isinstance(node, A.TryCatch):
                 if not self.wasm:
