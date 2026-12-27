@@ -51,6 +51,44 @@ class TestWasmCliFixes(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             self.assertTrue(out.exists() and out.stat().st_size > 0)
 
+    def test_wasm_panjang_string(self):
+        code = (
+            'tugas uji_panjang()\n'
+            '    s = "haló"\n'
+            '    kembali panjang("abc") * 10 + len(s)\n'
+            'selesai\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "uji_len.nt"
+            out = Path(td) / "uji_len.wasm"
+            src.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, NIAT, "--wasm", str(src), "-o", str(out)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            self.assertTrue(out.exists() and out.stat().st_size > 0)
+            import shutil
+            if shutil.which("node"):
+                run = subprocess.run(
+                    [
+                        "node",
+                        "-e",
+                        (
+                            "const fs=require('fs');"
+                            "const b=fs.readFileSync(process.argv[1]);"
+                            "WebAssembly.instantiate(b,{}).then(r=>console.log(String(r.instance.exports.uji_panjang())));"
+                        ),
+                        str(out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(run.returncode, 0, msg=run.stdout + run.stderr)
+                self.assertEqual(run.stdout.strip(), "34")
+
 
 if __name__ == "__main__":
     unittest.main()

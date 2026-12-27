@@ -112,3 +112,24 @@ def test_gabung_edge_cases(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     r = jalan([str(tmp_path / "audit")], tmp_path)
     assert r.stdout == HARAP_AUDIT, r.stdout + r.stderr
+
+
+PROGRAM_PANJANG_STR = """tampil panjang("abc")
+tampil len("")
+s = "12"
+tampil panjang(s)
+tampil panjang("éa")
+"""
+HARAP_PANJANG_STR = "3\n0\n2\n2\n"
+
+
+def test_panjang_string(tmp_path):
+    f = tmp_path / "pjg.nt"
+    f.write_text(PROGRAM_PANJANG_STR, encoding="utf-8")
+    niat = os.path.join(ROOT, "niat.py")
+    r = jalan([sys.executable, niat, str(f)], tmp_path)
+    assert r.stdout == HARAP_PANJANG_STR, r.stdout + r.stderr
+    r = jalan([sys.executable, niat, "--build", str(f), "-o", str(tmp_path / "pjg")], tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = jalan([str(tmp_path / "pjg")], tmp_path)
+    assert r.stdout == HARAP_PANJANG_STR, r.stdout + r.stderr

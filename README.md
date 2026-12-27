@@ -262,6 +262,13 @@ tampil cadangan[0]
 - Pemeriksaan statis `E0003`–`E0007` hanya aktif pada compiler AST (`--build` / `--wasm`), bukan pada mode interpreter Python (`python3 niat.py file.nt`) atau `--legacy`.
 - Karena itu, Hutang Lite bukan pengganti penuh *borrow checker* Rust: fitur ini menangkap kesalahan umum, bukan semua kesalahan.
 
+**Batasan HTTP runtime saat ini:**
+
+- Ukuran maksimum satu request HTTP (header + body) dibatasi `8192` byte (`NIAT_REQMAX` di `niat_ast/http_runtime.c`).
+- `Transfer-Encoding: chunked` belum didukung.
+- Server HTTP berjalan *single-thread* berbasis `poll()`.
+- Memanggil `http_accept` saat koneksi sebelumnya (`niat_current`) belum dibalas akan menutup koneksi sebelumnya secara otomatis agar tidak bocor atau menggantung.
+
 ---
 
 ## Contoh Program (`examples/`)
