@@ -258,6 +258,8 @@ class CCodeGen:
         self._cur_raii_set: Set[str] = set()
         self._cur_unsafe_raii: Set[str] = set()
         self.tmp_id = 0
+        self._str_milik: List[str] = []   # variabel char* yang memiliki isinya
+        self._dalam_fungsi = False
 
     def next_id(self, prefix: str) -> str:
         self.tmp_id += 1
@@ -399,6 +401,14 @@ class CCodeGen:
                     if _wp not in wasm_returned_params:
                         self._cur_raii_vars.append((f"_wloc_{_wp}", _wpt))
                 self._cur_raii_set = {nm for nm, _ in self._cur_raii_vars}
+                self._dalam_fungsi = True
+                self._str_milik = self._str_hoisted(sig.local_types, excl)
+                if not self.wasm:
+                    body_lines.insert(0, "    size_t _niat_fm = niat_tmp_mark(); (void)_niat_fm;")
+                    for p_nm in sig.params:
+                        if sig.param_types[p_nm] == "str" and _menulis(stmt.body, p_nm):
+                            body_lines.append(f"    {p_nm} = niat_salin({p_nm});")
+                            self._str_milik.append(p_nm)
                 self._emit_block(
                     stmt.body,
                     body_lines,
@@ -408,8 +418,11 @@ class CCodeGen:
                     "    ",
                     sig.ret_type if sig.has_return else "void",
                 )
-                if self._cur_raii_vars and not (stmt.body and isinstance(stmt.body[-1], A.Return)):
+                if not (stmt.body and isinstance(stmt.body[-1], A.Return)):
                     body_lines.extend(self._emit_raii_frees("    "))
+                    body_lines.extend(self._emit_str_frees("    "))
+                    if not self.wasm:
+                        body_lines.append("    niat_tmp_lepas(_niat_fm);")
                 if has_lp and self.wasm:
                     func_chunks.append(f"static {ret_c} _niat_safe_{stmt.name}({psig}) {{\n" + "\n".join(body_lines) + "\n}\n")
                     psig_exp = _fmt_psig(sig, False)
@@ -453,6 +466,8 @@ class CCodeGen:
             if nm not in main_excl and nm not in unsafe_main and self.info.global_types[nm] in _RAII_HEAP_TYPES
         ]
         self._cur_raii_set = {nm for nm, _ in self._cur_raii_vars}
+        self._dalam_fungsi = False
+        self._str_milik = self._str_hoisted(self.info.global_types, main_excl)
         self._emit_block(
             main_stmts_emit,
             main_lines,
@@ -464,6 +479,9 @@ class CCodeGen:
         )
         if self._cur_raii_vars:
             main_lines.extend(self._emit_raii_frees("    "))
+        main_lines.extend(self._emit_str_frees("    "))
+        if not self.wasm:
+            main_lines.append("    niat_tmp_lepas(0);")
         main_lines.append("    return 0;")
 
         parts = [runtime]
@@ -510,7 +528,8 @@ class CCodeGen:
                 continue
             t = scope[name]
             if t == "str":
-                out.append(f'{indent}char* {name} = "";')
+                awal = '""' if self.wasm else "niat_kosong"
+                out.append(f'{indent}char* {name} = {awal};')
             elif t == "double":
                 out.append(f"{indent}double {name} = 0.0;")
             elif t == "long":
@@ -545,6 +564,30 @@ class CCodeGen:
             if line:
                 lines.append(line)
         return lines
+
+    def _emit_str_frees(self, indent: str) -> List[str]:
+        return [f"{indent}niat_str_buang(&{nm});" for nm in self._str_milik]
+
+    def _str_hoisted(self, scope: Dict[str, str], exclude: Set[str]) -> List[str]:
+        if self.wasm:
+            return []
+        return [n for n in sorted(scope) if scope[n] == "str" and n not in exclude]
+
+    def _emit_loop(self, header: str, body: List[object], out: List[str], scope, promoted, rename,
+                   indent: str, ret_type: str, awal: Optional[List[str]] = None):
+        """Loop dengan pelepasan temporary string di awal setiap putaran."""
+        mark = None
+        if not self.wasm:
+            mark = self.next_id("tm")
+            out.append(f"{indent}size_t {mark} = niat_tmp_mark();")
+        out.append(f"{indent}{header} {{")
+        if mark:
+            out.append(f"{indent}    niat_tmp_lepas({mark});")
+        out.extend(awal or [])
+        self._emit_block(body, out, scope, promoted, rename, indent + "    ", ret_type)
+        out.append(f"{indent}}}")
+        if mark:
+            out.append(f"{indent}niat_tmp_lepas({mark});")
 
     def _expr_type(self, expr, scope: Dict[str, str], rename: Dict[str, str]) -> str:
         if isinstance(expr, (A.Borrow, A.Move)):
@@ -907,7 +950,7 @@ class CCodeGen:
                     else:
                         ce = self._emit_expr(arg, scope, promoted, rename)
                         if isinstance(arg, (A.Index, A.Call)) and self._expr_type(arg, scope, rename) == "str":
-                            ce = f"niat_salin({ce})"
+                            ce = f"niat_tmp(niat_salin({ce}))"
                         call_args.append(ce)
                 return f"{nm}({', '.join(call_args)})"
             if self.wasm and self.safe and nm in getattr(self, "_safe_len_funcs", set()):
@@ -1056,6 +1099,8 @@ class CCodeGen:
                                     out.append(self._emit_free_var(dst_nm, "dict", indent))
                                 out.append(f"{indent}{dst_nm} = {src_nm};")
                                 out.append(f"{indent}{src_nm} = niat_dict_new();")
+                        elif dt == "str" and not self.wasm:
+                            out.append(f"{indent}niat_str_set(&{dst_nm}, {src_nm});")
                         else:
                             out.append(f"{indent}{dst_nm} = {src_nm};")
                     continue
@@ -1124,6 +1169,13 @@ class CCodeGen:
                         if name in self._cur_raii_set:
                             out.append(self._emit_free_var(name, "dict", indent + "    "))
                         out.append(f"{indent}    {name} = _nd_tmp; }}")
+                elif node.op in ("=", "+=") and t == "str" and not self.wasm:
+                    if self._expr_type(node.value, scope, rename) in ("long", "double"):
+                        ve = self._emit_to_str(node.value, scope, promoted, rename)
+                    else:
+                        ve = self._emit_expr(node.value, scope, promoted, rename)
+                    fn = "niat_str_set" if node.op == "=" else "niat_str_tambah"
+                    out.append(f"{indent}{fn}(&{lhs}, {ve});")
                 elif node.op == "+=" and t == "str":
                     out.append(f"{indent}{lhs} = niat_concat_ss({lhs}, {self._emit_to_str(node.value, scope, promoted, rename)});")
                 elif node.op == "/=":
@@ -1172,9 +1224,6 @@ class CCodeGen:
                                 out.append(f"{indent}    {name} = _nd_cp; }}")
                 else:
                     ve = self._emit_expr(node.value, scope, promoted, rename)
-                    pinjaman = isinstance(node.value, (A.Var, A.Index, A.Call))
-                    if not self.wasm and node.op == "=" and t == "str" and pinjaman:
-                        ve = f"niat_salin({ve})"
                     out.append(f"{indent}{lhs} {node.op} {ve};")
 
             elif isinstance(node, A.IndexAssign):
@@ -1275,7 +1324,26 @@ class CCodeGen:
                 out.append(f"{indent}niat_exec_cmd({self._emit_to_str(node.cmd, scope, promoted, rename)});")
 
             elif isinstance(node, A.Return):
-                if not self._cur_raii_vars:
+                if not self.wasm:
+                    frees = self._emit_raii_frees(indent + "    ") + self._emit_str_frees(indent + "    ")
+                    if self._dalam_fungsi:
+                        frees.append(f"{indent}    niat_tmp_lepas(_niat_fm);")
+                    if node.value is None:
+                        out.append(f"{indent}{{")
+                        out.extend(frees)
+                        out.append(f"{indent}    return; }}")
+                    elif ret_type == "str":
+                        rv = self._emit_to_str(node.value, scope, promoted, rename)
+                        out.append(f"{indent}{{ char* _niat_ret = niat_salin({rv});")
+                        out.extend(frees)
+                        out.append(f"{indent}    return niat_tmp(_niat_ret); }}")
+                    else:
+                        ct = "double" if ret_type == "double" else "long"
+                        rv = self._emit_expr(node.value, scope, promoted, rename)
+                        out.append(f"{indent}{{ {ct} _niat_ret = ({ct})({rv});")
+                        out.extend(frees)
+                        out.append(f"{indent}    return _niat_ret; }}")
+                elif not self._cur_raii_vars:
                     if node.value is None:
                         out.append(f"{indent}return;")
                     elif ret_type == "str":
@@ -1340,27 +1408,19 @@ class CCodeGen:
                         out.append(f"{indent}    long {lv} = (long){v};")
                         fast_ren[v] = lv
                         fast_scope[v] = "long"
-                    out.append(f"{indent}    while ({cond_c}) {{")
-                    self._emit_block(node.body, out, fast_scope, promoted, fast_ren, indent + "        ", ret_type)
-                    out.append(f"{indent}    }}")
+                    self._emit_loop(f"while ({cond_c})", node.body, out, fast_scope, promoted, fast_ren, indent + "    ", ret_type)
                     for v in fast_accs:
                         out.append(f"{indent}    {v} = (double)_li_{v};")
                     out.append(f"{indent}}} else {{")
-                    out.append(f"{indent}    while ({cond_c}) {{")
-                    self._emit_block(node.body, out, scope, promoted, rename, indent + "        ", ret_type)
-                    out.append(f"{indent}    }}")
+                    self._emit_loop(f"while ({cond_c})", node.body, out, scope, promoted, rename, indent + "    ", ret_type)
                     out.append(f"{indent}}}")
                 else:
-                    out.append(f"{indent}while ({cond_c}) {{")
-                    self._emit_block(node.body, out, scope, promoted, rename, indent + "    ", ret_type)
-                    out.append(f"{indent}}}")
+                    self._emit_loop(f"while ({cond_c})", node.body, out, scope, promoted, rename, indent, ret_type)
 
             elif isinstance(node, A.Repeat):
                 ri = self.next_id("rp")
                 ce = self._emit_expr(node.count, scope, promoted, rename)
-                out.append(f"{indent}for (long {ri} = 0; {ri} < (long)({ce}); {ri}++) {{")
-                self._emit_block(node.body, out, scope, promoted, rename, indent + "    ", ret_type)
-                out.append(f"{indent}}}")
+                self._emit_loop(f"for (long {ri} = 0; {ri} < (long)({ce}); {ri}++)", node.body, out, scope, promoted, rename, indent, ret_type)
 
             elif isinstance(node, A.ForEach):
                 if isinstance(node.iterable, A.Var):
@@ -1369,16 +1429,33 @@ class CCodeGen:
                     fi = self.next_id("fi")
                     elem_t = "str" if lt == "list_str" else ("long" if lt == "list_long" else "double")
                     elem_c = "char*" if elem_t == "str" else ("long" if elem_t == "long" else "double")
-                    out.append(f"{indent}for (long {fi} = 0; {fi} < {self._list_len(lname)}; {fi}++) {{")
+                    header = f"for (long {fi} = 0; {fi} < {self._list_len(lname)}; {fi}++)"
                     elem = f"{self._list_data(lname)}[{fi}]"
-                    if not self.wasm and elem_t == "str" and _menulis(node.body, lname):
-                        elem = f"niat_salin({elem})"
-                    out.append(f"{indent}    {elem_c} {node.var} = {elem};")
                     loop_scope = dict(scope)
                     loop_scope[node.var] = elem_t
                     loop_ren = {k: v for k, v in rename.items() if k != node.var}
-                    self._emit_block(node.body, out, loop_scope, promoted, loop_ren, indent + "    ", ret_type)
-                    out.append(f"{indent}}}")
+                    # Salinan milik sendiri jika elemen bisa dibebaskan di dalam loop,
+                    # variabelnya diisi ulang, atau menutupi variabel milik di luar.
+                    bayangan = node.var in self._str_milik
+                    milik = not self.wasm and elem_t == "str" and (
+                        bayangan or _menulis(node.body, node.var) or _menulis(node.body, lname))
+                    if not milik:
+                        self._emit_loop(header, node.body, out, loop_scope, promoted, loop_ren, indent, ret_type,
+                                        awal=[f"{indent}    {elem_c} {node.var} = {elem};"])
+                    else:
+                        simpan = list(self._str_milik)
+                        out.append(f"{indent}{{")
+                        if bayangan:
+                            luar = self.next_id("luar")
+                            out.append(f"{indent}char* {luar} = {node.var};")
+                            self._str_milik.append(luar)
+                        else:
+                            self._str_milik.append(node.var)
+                        out.append(f"{indent}{{ char* {node.var} = niat_kosong;")
+                        self._emit_loop(header, node.body, out, loop_scope, promoted, loop_ren, indent, ret_type,
+                                        awal=[f"{indent}    niat_str_set(&{node.var}, {elem});"])
+                        out.append(f"{indent}niat_str_buang(&{node.var}); }} }}")
+                        self._str_milik = simpan
 
             elif isinstance(node, A.TryCatch):
                 out.append(f"{indent}_niat_in_try = 1;")
@@ -1409,8 +1486,45 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
     if not wasm:
         tanda = "static char* niat_tanya("
         code = code.replace(tanda, _TEKS_C + _MILIK_STR_C + tanda, 1)
+        code = _pasang_pool(code)
     if wasm:
         code = _wasm_math_prelude(prog) + code
+    return code
+
+
+_POOL_C = r'''/* Temporary string: dicatat di sini, dibebaskan per putaran loop / akhir fungsi. */
+static char niat_kosong[1];
+static char** niat_tp = NULL;
+static size_t niat_tn = 0, niat_tc = 0;
+
+static inline char* niat_tmp(char* p) {
+    if (niat_tn == niat_tc) {
+        niat_tc = niat_tc ? niat_tc * 2 : 64;
+        niat_tp = (char**)realloc(niat_tp, niat_tc * sizeof(char*));
+        if (!niat_tp) exit(1);
+    }
+    return niat_tp[niat_tn++] = p;
+}
+static inline size_t niat_tmp_mark(void) { return niat_tn; }
+static inline void niat_tmp_lepas(size_t m) { while (niat_tn > m) free(niat_tp[--niat_tn]); }
+
+'''
+
+
+def _pasang_pool(code: str) -> str:
+    """Daftarkan setiap alokasi string sementara di runtime ke pool."""
+    def ganti(lama: str, baru: str):
+        nonlocal code
+        if code.count(lama) != 1:
+            raise RuntimeError(f"runtime C berubah, pola pool tidak cocok: {lama!r}")
+        code = code.replace(lama, baru)
+
+    ganti("static inline char* niat_str_alloc(size_t need) {", _POOL_C + "static inline char* niat_str_alloc(size_t need) {")
+    ganti("return (char*)malloc(need);", "return niat_tmp((char*)malloc(need));")
+    ganti("memcpy(res + la, b, lb + 1);\n    return res;", "memcpy(res + la, b, lb + 1);\n    return niat_tmp(res);")
+    ganti("return _niat_fmt_long(buf, v, 0);", "return _niat_fmt_long(niat_tmp(buf), v, 0);")
+    ganti("fclose(f);\n    return buf;", "fclose(f);\n    return niat_tmp(buf);")
+    ganti("memcpy(res, tmp, len + 1);\n    return res;", "memcpy(res, tmp, len + 1);\n    return niat_tmp(res);")
     return code
 
 
@@ -1488,9 +1602,14 @@ _MILIK_STR_C = r'''static char* niat_salin(const char* s) {
     return d;
 }
 
+static void niat_str_buang(char** slot) {
+    if (*slot != niat_kosong) free(*slot);
+    *slot = niat_kosong;
+}
+
 static void niat_str_set(char** slot, const char* v) {
     char* d = niat_salin(v);
-    free(*slot);
+    niat_str_buang(slot);
     *slot = d;
 }
 
@@ -1500,7 +1619,7 @@ static void niat_str_tambah(char** slot, const char* v) {
     if (!d) exit(1);
     memcpy(d, *slot, la);
     memcpy(d + la, v, lb + 1);
-    free(*slot);
+    niat_str_buang(slot);
     *slot = d;
 }
 
@@ -1603,7 +1722,7 @@ static char* niat_gabung_str(char** arr, long len, const char* sep) {
         _niat_buf_append(&out, &olen, &ocap, s, strlen(s));
         if (i + 1 < len && slen > 0) _niat_buf_append(&out, &olen, &ocap, sep, slen);
     }
-    return out;
+    return niat_tmp(out);
 }
 
 static char* niat_gabung_pisah(const char* teks, const char* psep, const char* gsep) {
@@ -1626,7 +1745,7 @@ static char* niat_gabung_long(long* arr, long len, const char* sep) {
         _niat_buf_append(&out, &olen, &ocap, tmp, (size_t)n);
         if (i + 1 < len && slen > 0) _niat_buf_append(&out, &olen, &ocap, sep, slen);
     }
-    return out;
+    return niat_tmp(out);
 }
 
 static char* niat_gabung_double(double* arr, long len, const char* sep) {
@@ -1645,7 +1764,7 @@ static char* niat_gabung_double(double* arr, long len, const char* sep) {
         _niat_buf_append(&out, &olen, &ocap, tmp, (size_t)n);
         if (i + 1 < len && slen > 0) _niat_buf_append(&out, &olen, &ocap, sep, slen);
     }
-    return out;
+    return niat_tmp(out);
 }
 
 '''

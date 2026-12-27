@@ -1,0 +1,171 @@
+"""Kepemilikan string native: aman (ASan/UBSan + LeakSanitizer) dan RSS datar."""
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from niat_ast.codegen_c import transpile_ast_to_c
+
+pytestmark = pytest.mark.skipif(not shutil.which("gcc") or sys.platform != "linux",
+                                reason="butuh gcc di Linux")
+
+PROGRAM = '''
+tugas salam(nama)
+    nama = "Halo " + nama
+    kembali nama
+selesai
+
+tugas pilih(n)
+    a = "nilai " + "!"
+    b = a
+    jika n > 0
+        kembali b
+    selesai
+    kembali "nol"
+selesai
+
+tugas cari_b(x)
+    d = ["a", "b", "c"]
+    untuk setiap w di d
+        jika w == x
+            kembali w
+        selesai
+    selesai
+    kembali "tidak"
+selesai
+
+s = "literal"
+s = s
+t = s
+s += s
+s += "!"
+tampil s, t
+u = oper t
+tampil u, s
+xs = ["satu", "dua"]
+tambah u ke xs
+v = xs[0]
+xs[0] = "diganti " + v
+tampil v, xs[0]
+kamus = {"k": "awal"}
+v = kamus["k"]
+kamus["k"] = kamus["k"] + " baru"
+tampil v, kamus["k"]
+angka = {}
+angka[5] = 1
+w = ""
+untuk setiap w di xs
+    w = w + "?"
+    tampil w
+selesai
+tampil "[" + w + "]"
+untuk setiap k di xs
+    tambah k + k ke xs
+    xs[0] = "x"
+    tampil k
+    jika panjang(xs) > 6
+        berhenti
+    selesai
+selesai
+i = 0
+akum = ""
+selama i < 40
+    i += 1
+    tampil "i=" + i
+    akum = salam(akum + pilih(i))
+    akum = gabung(pisah(akum, " "), "_")
+    jika i % 2 == 0
+        lanjut
+    selesai
+    tampil salam(salam("x")), pilih(0), cari_b("b"), cari_b("z")
+selesai
+ulangi 3 kali
+    tampil angka[5], "n=" + 3.5
+selesai
+tampil akum
+'''
+
+# Server: dua jalur leak asli (p = http_path, concat langsung ke http_html)
+SERVER = '''
+srv = http_listen({port})
+i = 1
+selama i > 0
+    cli = http_accept(srv)
+    p = http_path(cli)
+    q = p
+    jika p == "/api"
+        http_json(cli, "{{\\"path\\":\\"" + q + "\\"}}")
+    selesai
+    jika p != "/api"
+        http_html(cli, "<h1>Halo dari Niat!</h1><p>Path: " + p + "</p><p>" + ganti(p, "/", "-") + "</p>")
+    selesai
+selesai
+'''
+
+
+def bangun(d, sumber, *flags):
+    (d / "p.c").write_text(transpile_ast_to_c(sumber), encoding="utf-8")
+    subprocess.run(["gcc", *flags, "p.c", "-o", "p", "-lm"], cwd=d, check=True, capture_output=True)
+    return d / "p"
+
+
+def asan_tersedia(d):
+    (d / "a.c").write_text("int main(void){return 0;}")
+    r = subprocess.run("gcc -fsanitize=address,undefined a.c -o a && ./a",
+                       shell=True, cwd=d, capture_output=True)
+    return r.returncode == 0
+
+
+def test_asan_ubsan_tanpa_leak(tmp_path):
+    if not asan_tersedia(tmp_path):
+        pytest.skip("ASan/LeakSanitizer tidak bisa jalan di sini (mis. proot)")
+    exe = bangun(tmp_path, PROGRAM, "-g", "-O1", "-fsanitize=address,undefined",
+                 "-fno-sanitize-recover=all")
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    baris = r.stdout.splitlines()
+    assert baris[:3] == ["literalliteral! literal", "literal literalliteral!", "satu diganti satu"]
+    assert baris[3] == "awal awal baru"
+
+
+def rss_kb(pid):
+    for baris in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if baris.startswith("VmRSS:"):
+            return int(baris.split()[1])
+
+
+def test_rss_server_datar(tmp_path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    exe = bangun(tmp_path, SERVER.format(port=port), "-O2")
+    srv = subprocess.Popen([str(exe)])
+    try:
+        for _ in range(100):
+            try:
+                c = socket.create_connection(("127.0.0.1", port), 3)
+                break
+            except OSError:
+                time.sleep(0.05)
+        req = f"GET /{'x' * 500} HTTP/1.1\r\n\r\nGET /api HTTP/1.1\r\n\r\n".encode()
+
+        def putaran(n):
+            for _ in range(n):
+                c.sendall(req)
+                data = b""
+                while not data.endswith(b'"}'):
+                    data += c.recv(65536)
+
+        with c:
+            putaran(2000)          # pemanasan
+            awal = rss_kb(srv.pid)
+            for _ in range(3):
+                putaran(5000)      # bocor 500 byte/req akan menambah ~5 MB per putaran
+                assert rss_kb(srv.pid) - awal < 512
+    finally:
+        srv.kill()
+        srv.wait()
