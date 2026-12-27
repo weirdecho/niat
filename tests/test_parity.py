@@ -53,6 +53,7 @@ def main():
             ("import_stdlib_en", 'import "matematika"\nprint kali(3, 7)\n'),
             ("nested_call_all", 'tugas f(x)\n    tampil x\n    kembali x + 1\nselesai\ntugas tambah2(a, b)\n    kembali a + b\nselesai\nf(1)\nf(f(1))\ny = f(f(1))\ntampil y\nz = 10 + f(f(2))\ntampil z\na1 = f(1)\na2 = f(2)\nw = tambah2(a1, a2)\ntampil w\n'),
             ("dict_int_str_sparse", 'd = {}\nd[5] = 10\nd[5] = 25\nd[1000000] = 42\nd["nama"] = "niat"\nd["kosong"] = ""\ntampil d[5]\ntampil d[1000000]\ntampil d["nama"]\ntampil "E:" + d["kosong"] + "|"\n'),
+            ("idx_aug_assign_str", 'a = ["p"]\na[0] += "q"\ntampil a[0]\n'),
         ]
         passed = 0
         for name, code in cases:
