@@ -276,7 +276,7 @@ def _infer_expr_type(expr, scope: Dict[str, str], funcs: Dict[str, FuncSig]) -> 
 def _infer_param_str_usage(body: List[object], params: Set[str], str_params: Set[str]):
     for node in body:
         if isinstance(node, A.BinOp):
-            if node.op in ("==", "!=", "+"):
+            if node.op in ("==", "!="):
                 if isinstance(node.left, A.Var) and node.left.name in params and isinstance(node.right, A.StringLit):
                     str_params.add(node.left.name)
                 if isinstance(node.right, A.Var) and node.right.name in params and isinstance(node.left, A.StringLit):

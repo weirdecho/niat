@@ -133,6 +133,43 @@ def test_asan_ubsan_tanpa_leak(tmp_path):
     assert baris[3] == "awal awal baru"
 
 
+def test_param_concat_angka_paritas(tmp_path):
+    kode = '''tugas pilih(n)
+    kembali "nilai " + n
+selesai
+tugas kiri(n)
+    kembali n + " nilai"
+selesai
+tugas flt(n)
+    kembali "f:" + n
+selesai
+tugas campur(n)
+    kembali "c:" + n
+selesai
+tampil pilih(1)
+tampil kiri(2)
+tampil flt(1.5)
+tampil campur(3)
+tampil campur("tiga")
+'''
+    src = tmp_path / "paritas_concat.nt"
+    src.write_text(kode, encoding="utf-8")
+    root = Path(__file__).resolve().parent.parent
+    niat_py = root / "niat.py"
+    ri = subprocess.run([sys.executable, str(niat_py), str(src)], capture_output=True, text=True, check=True)
+    rb = subprocess.run(
+        [sys.executable, "-m", "niat_ast", "--build", str(src)],
+        cwd=tmp_path,
+        env=dict(os.environ, PYTHONPATH=str(root)),
+        capture_output=True,
+        text=True,
+    )
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    rr = subprocess.run([str(tmp_path / "paritas_concat")], capture_output=True, text=True, check=True)
+    assert rr.stdout == ri.stdout
+    assert rr.stdout.splitlines() == ["nilai 1", "2 nilai", "f:1.5", "c:3", "c:tiga"]
+
+
 def rss_kb(pid):
     for baris in Path(f"/proc/{pid}/status").read_text().splitlines():
         if baris.startswith("VmRSS:"):
