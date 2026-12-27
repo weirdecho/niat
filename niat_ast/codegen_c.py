@@ -948,9 +948,12 @@ class CCodeGen:
                                 expr.line, expr.col, code="E0013",
                             )
                     else:
-                        ce = self._emit_expr(arg, scope, promoted, rename)
-                        if isinstance(arg, (A.Index, A.Call)) and self._expr_type(arg, scope, rename) == "str":
-                            ce = f"niat_tmp(niat_salin({ce}))"
+                        if pt == "str" and self._expr_type(arg, scope, rename) in ("long", "double", "unknown"):
+                            ce = self._emit_to_str(arg, scope, promoted, rename)
+                        else:
+                            ce = self._emit_expr(arg, scope, promoted, rename)
+                            if isinstance(arg, (A.Index, A.Call)) and self._expr_type(arg, scope, rename) == "str":
+                                ce = f"niat_tmp(niat_salin({ce}))"
                         call_args.append(ce)
                 return f"{nm}({', '.join(call_args)})"
             if self.wasm and self.safe and nm in getattr(self, "_safe_len_funcs", set()):
