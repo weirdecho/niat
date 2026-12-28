@@ -2559,6 +2559,9 @@ if __name__ == "__main__":
             if out_path:
                 print("[Niat Error] Flag -o tidak didukung pada mode --legacy.")
                 sys.exit(1)
+            if win:
+                print("[Niat Error] Flag --win tidak didukung pada mode --legacy.")
+                sys.exit(1)
             build_niat(files[0], keep_c=keep_c)
         else:
             niat_dir = os.path.dirname(os.path.abspath(__file__))

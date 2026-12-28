@@ -1191,7 +1191,27 @@ def analyze(program: A.Program) -> TypeInfo:
                         changed = True
                 elif node.op == "+=" and scope.get(name) == "str":
                     pass
-                elif node.op in ("+=", "-=", "*=", "%="):
+                elif node.op == "%=":
+                    old = scope.get(name, "unknown")
+                    if old == "str":
+                        raise SemanticError(
+                            f"Operator '%=' tidak mendukung variabel bertipe teks (str): '{name}'",
+                            getattr(node, "line", 1),
+                            getattr(node, "col", 1),
+                            code="E0003",
+                        )
+                    if vt == "str":
+                        new = "double"
+                    else:
+                        new = join_scalar(old, vt)
+                    if name not in init_types and new != "unknown":
+                        init_types[name] = new
+                    if new != old:
+                        if init_types.get(name) == "long" and new == "double":
+                            promoted.add(name)
+                        scope[name] = new
+                        changed = True
+                elif node.op in ("+=", "-=", "*="):
                     old = scope.get(name, "unknown")
                     if old == "str" or vt == "str":
                         new = "str"
