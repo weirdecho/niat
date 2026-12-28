@@ -823,6 +823,8 @@ class CCodeGen:
                 le = f"niat_str_to_double({le})"
             if rt == "str" and expr.op in ("+", "-", "*", "/", "%"):
                 re_ = f"niat_str_to_double({re_})"
+            if expr.op == "*" and (isinstance(expr.left, A.StringLit) or isinstance(expr.right, A.StringLit)):
+                raise SemanticError("Teks belum bisa dikali di hasil build.", expr.line, expr.col, code="E0015")
             if expr.op == "/":
                 return f"((double)({le}) / {self._pembagi(expr.right, f'(double)({re_})')})"
             if expr.op == "%":
@@ -1766,7 +1768,7 @@ _BATAS_C = r'''static long niat_bounds_check(long idx, long len, int line) {
 _BAGI_NOL_C = r'''static inline void niat_cek_nol(int nol) {
     if (!nol) return;
     if (_niat_in_try) niat_throw();
-    fprintf(stderr, "[Niat Error] Tidak bisa membagi dengan nol.\\n");
+    fprintf(stderr, "[Niat Error] Tidak bisa membagi dengan nol.\n");
     exit(1);
 }
 static inline long niat_nz(long b) { niat_cek_nol(b == 0L); return b; }
