@@ -96,6 +96,8 @@ static int niat_free_slots[NIAT_MAXFD];
 static int niat_free_top = 0;
 static int niat_wsa_ready = 0;
 
+static void niat_drop(int slot);
+
 static void niat_wsa_cleanup(void) {
     if (!niat_wsa_ready) return;
     for (int i = 0; i < niat_listener_count; i++) {
