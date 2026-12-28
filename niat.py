@@ -280,6 +280,41 @@ def jalankan_niat(kode, cli_args=None):
                 _fn: (lambda *a, _n=_fn: _panggil_fungsi_vals(_n, list(a)))
                 for _fn in fungsi
             }
+            if any(_op in eksp for _op in ("&", "|", "^", "<<", ">>")):
+                import ast as _ast
+                _bit_map = {
+                    _ast.BitAnd: "_niat_bit_and",
+                    _ast.BitOr: "_niat_bit_or",
+                    _ast.BitXor: "_niat_bit_xor",
+                    _ast.LShift: "_niat_bit_shl",
+                    _ast.RShift: "_niat_bit_shr",
+                }
+                _bit_helpers = {
+                    "_niat_bit_and": lambda a, b: int(a) & int(b),
+                    "_niat_bit_or": lambda a, b: int(a) | int(b),
+                    "_niat_bit_xor": lambda a, b: int(a) ^ int(b),
+                    "_niat_bit_shl": lambda a, b: 0 if (int(b) < 0 or int(b) >= 64) else (int(a) << int(b)),
+                    "_niat_bit_shr": lambda a, b: (
+                        0 if int(b) < 0 else ((-1 if int(a) < 0 else 0) if int(b) >= 64 else (int(a) >> int(b)))
+                    ),
+                }
+
+                class _BitRewrite(_ast.NodeTransformer):
+                    def visit_BinOp(self, node):
+                        self.generic_visit(node)
+                        fn_name = _bit_map.get(type(node.op))
+                        if fn_name:
+                            return _ast.Call(
+                                func=_ast.Name(id=fn_name, ctx=_ast.Load()),
+                                args=[node.left, node.right],
+                                keywords=[],
+                            )
+                        return node
+
+                _tree = _BitRewrite().visit(_ast.parse(eksp, mode="eval"))
+                _ast.fix_missing_locations(_tree)
+                _code = compile(_tree, "<niat>", "eval")
+                return eval(_code, {"__builtins__": {}, **niat_builtins, **_bit_helpers, **user_fns}, env)
             return eval(eksp, {"__builtins__": {}, **niat_builtins, **user_fns}, env)
         except Exception:
             # Gabungan teks + angka, mis. "- Rp " + item (samakan dengan build native)

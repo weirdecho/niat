@@ -277,7 +277,7 @@ class CCodeGen:
 
     def generate(self) -> str:
         if self.wasm:
-            runtime = WASM_RUNTIME_C
+            runtime = WASM_RUNTIME_C + _BITWISE_C
         else:
             runtime = load_c_runtime()
             runtime = runtime + '\n' + Path(__file__).with_name('http_runtime.c').read_text(encoding='utf-8') + '\n'
@@ -784,6 +784,21 @@ class CCodeGen:
                 le = self._emit_to_str(expr.left, scope, promoted, rename)
                 re_ = self._emit_to_str(expr.right, scope, promoted, rename)
                 return f"niat_concat_ss({le}, {re_})"
+            if expr.op in ("&", "|", "^", "<<", ">>"):
+                le = self._emit_expr(expr.left, scope, promoted, rename)
+                re_ = self._emit_expr(expr.right, scope, promoted, rename)
+                if lt == "str":
+                    le = f"niat_str_to_double({le})"
+                if rt == "str":
+                    re_ = f"niat_str_to_double({re_})"
+                _bit_fn = {
+                    "&": "niat_bit_and",
+                    "|": "niat_bit_or",
+                    "^": "niat_bit_xor",
+                    "<<": "niat_bit_shl",
+                    ">>": "niat_bit_shr",
+                }[expr.op]
+                return f"{_bit_fn}((long)({le}), (long)({re_}))"
             le = self._emit_expr(expr.left, scope, promoted, rename)
             re_ = self._emit_expr(expr.right, scope, promoted, rename)
             if lt == "str" and expr.op in ("+", "-", "*", "/", "%"):
@@ -1698,7 +1713,7 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
         code = code.replace(tanda, _TEKS_C + _MILIK_STR_C + tanda, 1)
         tanda_scope = "static inline NiatDict niat_dict_clone(const NiatDict* src) {"
         assert tanda_scope in code, "Anchor niat_dict_clone tidak ditemukan di runtime C"
-        code = code.replace(tanda_scope, _IMOD_C + _TRY_SCOPE_C + tanda_scope, 1)
+        code = code.replace(tanda_scope, _IMOD_C + _BITWISE_C + _TRY_SCOPE_C + tanda_scope, 1)
         if "if (_niat_in_try) longjmp(_niat_jmp, 1);" in code:
             assert "#include <setjmp.h>" in code, "Header <setjmp.h> tidak ditemukan di runtime C"
             code = code.replace(
@@ -1856,6 +1871,34 @@ _IMOD_C = r'''static inline long niat_imod(long a, long b) {
     long r = a % b;
     if (r != 0L && ((r < 0L) != (b < 0L))) r += b;
     return r;
+}
+'''
+
+_BITWISE_C = r'''static inline long niat_bit_and(long a, long b) {
+    return (long)((unsigned long)a & (unsigned long)b);
+}
+static inline long niat_bit_or(long a, long b) {
+    return (long)((unsigned long)a | (unsigned long)b);
+}
+static inline long niat_bit_xor(long a, long b) {
+    return (long)((unsigned long)a ^ (unsigned long)b);
+}
+static inline long niat_bit_shl(long a, long b) {
+    long bits = (long)(sizeof(long) * 8u);
+    if (b < 0L || b >= bits) return 0L;
+    if (b == 0L) return a;
+    return (long)((unsigned long)a << (unsigned long)b);
+}
+static inline long niat_bit_shr(long a, long b) {
+    long bits = (long)(sizeof(long) * 8u);
+    if (b < 0L) return 0L;
+    if (b >= bits) return (a < 0L) ? -1L : 0L;
+    if (b == 0L) return a;
+    if (a < 0L) {
+        unsigned long ua = (unsigned long)a;
+        return -((long)((~ua) >> (unsigned long)b)) - 1L;
+    }
+    return (long)((unsigned long)a >> (unsigned long)b);
 }
 '''
 
