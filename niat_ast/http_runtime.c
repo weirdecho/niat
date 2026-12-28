@@ -1,4 +1,42 @@
-/* Runtime HTTP Niat: satu thread, poll(), keep-alive. */
+/* Runtime HTTP Niat: satu thread, poll() / WSAPoll(), keep-alive. */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600   /* Vista+ untuk WSAPoll() dan GetTickCount64() */
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <sys/stat.h>
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+
+typedef SOCKET niat_sock_t;
+typedef WSAPOLLFD niat_pollfd_t;
+#define NIAT_INVALID_SOCK INVALID_SOCKET
+#define NIAT_POLL_IN      POLLRDNORM
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#ifndef MSG_MORE
+#define MSG_MORE 0
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
+#endif
+#define niat_strncasecmp   _strnicmp
+#define niat_sock_close(s) closesocket(s)
+#define niat_sock_errno()  WSAGetLastError()
+#define NIAT_E_INTR        WSAEINTR
+#define NIAT_E_ABORTED     WSAECONNABORTED
+#define NIAT_E_MFILE       WSAEMFILE
+#define NIAT_E_NFILE       WSAENOBUFS
+#define NIAT_E_AGAIN       WSAEWOULDBLOCK
+#define NIAT_E_WOULDBLOCK  WSAEWOULDBLOCK
+#else
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -14,12 +52,30 @@
 #include <strings.h>
 #include <time.h>
 
-#define NIAT_MAXFD    4096   /* fd tertinggi yang dilayani */
+typedef int niat_sock_t;
+typedef struct pollfd niat_pollfd_t;
+#define NIAT_INVALID_SOCK  (-1)
+#define NIAT_POLL_IN       POLLIN
+#define niat_strncasecmp   strncasecmp
+#define niat_sock_close(s) close(s)
+#define niat_sock_errno()  errno
+#define NIAT_E_INTR        EINTR
+#define NIAT_E_ABORTED     ECONNABORTED
+#define NIAT_E_MFILE       EMFILE
+#define NIAT_E_NFILE       ENFILE
+#define NIAT_E_AGAIN       EAGAIN
+#define NIAT_E_WOULDBLOCK  EWOULDBLOCK
+#endif
+
+#define NIAT_MAXFD    4096   /* Linux: fd tertinggi; Windows: kapasitas slot koneksi */
 #define NIAT_REQMAX   8192   /* ukuran maksimum satu request (header + body) */
 #define NIAT_IDLE_SEC 10     /* koneksi diam ditutup setelah ini */
 #define NIAT_SEND_SEC 5      /* batas kirim untuk klien lambat */
 
 typedef struct {
+#ifdef _WIN32
+    SOCKET sock;        /* handle SOCKET 64-bit asli (LLP64: tidak muat di long 32-bit) */
+#endif
     char *buf;          /* NULL = slot kosong */
     size_t len;         /* byte di buffer */
     size_t req_len;     /* panjang request lengkap pertama, 0 = belum lengkap */
@@ -32,18 +88,107 @@ static int niat_maxfd = -1;
 static int niat_cursor = 0;
 static int niat_current = -1;   /* request yang sedang ditangani program */
 
+#ifdef _WIN32
+#define NIAT_MAX_LISTENERS 64
+static SOCKET niat_listeners[NIAT_MAX_LISTENERS];
+static int niat_listener_count = 0;
+static int niat_free_slots[NIAT_MAXFD];
+static int niat_free_top = 0;
+static int niat_wsa_ready = 0;
+
+static int niat_wsa_init(void) {
+    if (niat_wsa_ready) return 0;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
+    niat_wsa_ready = 1;
+    return 0;
+}
+
+static void niat_sock_perror(const char *msg) {
+    fprintf(stderr, "%s: WSA error %d\n", msg, WSAGetLastError());
+}
+
+static void niat_set_nonblock(SOCKET s) {
+    u_long mode = 1;
+    ioctlsocket(s, FIONBIO, &mode);
+}
+
+static void niat_set_sndtimeo(SOCKET s, int sec) {
+    DWORD ms = (DWORD)(sec * 1000);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, (int)sizeof(ms));
+}
+
+static int niat_slot_alloc(void) {
+    if (niat_free_top > 0) return niat_free_slots[--niat_free_top];
+    if (niat_maxfd + 1 < NIAT_MAXFD) return ++niat_maxfd;
+    return -1;
+}
+
+static void niat_slot_release(int slot) {
+    if (niat_free_top < NIAT_MAXFD) niat_free_slots[niat_free_top++] = slot;
+}
+
+static SOCKET niat_slot_sock(int slot) { return niat_conn[slot].sock; }
+
+static int niat_recv_nb(SOCKET s, char *dst, size_t cap) {
+    return recv(s, dst, (int)cap, 0);
+}
+
+static int niat_send_chunk(SOCKET s, const char *src, size_t len, int flags) {
+    int chunk = len > 1048576u ? 1048576 : (int)len;
+    return send(s, src, chunk, flags);
+}
+
+static int niat_poll(niat_pollfd_t *pf, int n, int timeout_ms) {
+    return WSAPoll(pf, (ULONG)n, timeout_ms);
+}
+#else
+static void niat_sock_perror(const char *msg) { perror(msg); }
+
+static void niat_set_nonblock(int s) {
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+}
+
+static void niat_set_sndtimeo(int s, int sec) {
+    struct timeval tv = { sec, 0 };
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+static int niat_slot_sock(int slot) { return slot; }
+
+static ssize_t niat_recv_nb(int s, char *dst, size_t cap) {
+    return recv(s, dst, cap, MSG_DONTWAIT);
+}
+
+static ssize_t niat_send_chunk(int s, const char *src, size_t len, int flags) {
+    return send(s, src, len, flags | MSG_NOSIGNAL);
+}
+
+static int niat_poll(niat_pollfd_t *pf, int n, int timeout_ms) {
+    return poll(pf, (nfds_t)n, timeout_ms);
+}
+#endif
+
 static time_t niat_now(void) {
+#ifdef _WIN32
+    return (time_t)(GetTickCount64() / 1000ULL);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec;
+#endif
 }
 
-static void niat_drop(int fd) {
-    if (fd < 0 || fd >= NIAT_MAXFD || !niat_conn[fd].buf) return;
-    free(niat_conn[fd].buf);
-    memset(&niat_conn[fd], 0, sizeof(NiatConn));
-    close(fd);
-    if (niat_current == fd) niat_current = -1;
+static void niat_drop(int slot) {
+    if (slot < 0 || slot >= NIAT_MAXFD || !niat_conn[slot].buf) return;
+    niat_sock_t s = niat_slot_sock(slot);
+    free(niat_conn[slot].buf);
+    memset(&niat_conn[slot], 0, sizeof(NiatConn));
+    niat_sock_close(s);
+#ifdef _WIN32
+    niat_slot_release(slot);
+#endif
+    if (niat_current == slot) niat_current = -1;
 }
 
 /* Cari nilai header (tanpa peduli huruf besar/kecil) di blok header. */
@@ -52,7 +197,7 @@ static const char *niat_header(const char *h, const char *end, const char *name)
     const char *p = strstr(h, "\r\n");
     while (p && p < end) {
         p += 2;
-        if (strncasecmp(p, name, n) == 0 && p[n] == ':') {
+        if (niat_strncasecmp(p, name, n) == 0 && p[n] == ':') {
             p += n + 1;
             while (*p == ' ' || *p == '\t') p++;
             return p;
@@ -85,107 +230,167 @@ static int niat_parse(NiatConn *c) {
     const char *eol = strstr(c->buf, "\r\n");
     int v11 = eol - c->buf >= 8 && strncmp(eol - 8, "HTTP/1.1", 8) == 0;
     const char *cn = niat_header(c->buf, end, "Connection");
-    c->keep = v11 ? !(cn && strncasecmp(cn, "close", 5) == 0)
-                  : (cn && strncasecmp(cn, "keep-alive", 10) == 0);
+    c->keep = v11 ? !(cn && niat_strncasecmp(cn, "close", 5) == 0)
+                  : (cn && niat_strncasecmp(cn, "keep-alive", 10) == 0);
     c->head = strncmp(c->buf, "HEAD ", 5) == 0;
     return 0;
 }
 
 static long niat_http_listen(long port) {
+#ifdef _WIN32
+    if (niat_wsa_init() != 0) return -1;
+    if (niat_listener_count >= NIAT_MAX_LISTENERS) return -1;
+#else
     signal(SIGPIPE, SIG_IGN);   /* klien putus tidak boleh mematikan server */
-    int srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) return -1;
+#endif
+    niat_sock_t srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv == NIAT_INVALID_SOCK) return -1;
     int opt = 1;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons((uint16_t)port);
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(srv, 1024) < 0) {
-        perror("[Niat HTTP] gagal listen");
-        close(srv);
+        niat_sock_perror("[Niat HTTP] gagal listen");
+        niat_sock_close(srv);
         exit(1);
     }
-    fcntl(srv, F_SETFL, fcntl(srv, F_GETFL, 0) | O_NONBLOCK);
+    niat_set_nonblock(srv);
+#ifdef _WIN32
+    int idx = niat_listener_count++;
+    niat_listeners[idx] = srv;
+    return (long)idx;
+#else
     return (long)srv;
+#endif
 }
 
 static void niat_evict_idle(void) {
     int old = -1;
-    for (int fd = 0; fd <= niat_maxfd; fd++)
-        if (niat_conn[fd].buf && !niat_conn[fd].req_len &&
-            (old < 0 || niat_conn[fd].last < niat_conn[old].last)) old = fd;
+    for (int slot = 0; slot <= niat_maxfd; slot++)
+        if (niat_conn[slot].buf && !niat_conn[slot].req_len &&
+            (old < 0 || niat_conn[slot].last < niat_conn[old].last)) old = slot;
     niat_drop(old);
 }
 
-static void niat_accept_all(int srv) {
+static void niat_accept_all(niat_sock_t srv) {
     for (;;) {
-        int cli = accept(srv, NULL, NULL);
-        if (cli < 0) {
-            if (errno == EINTR || errno == ECONNABORTED) continue;
-            if (errno == EMFILE || errno == ENFILE) niat_evict_idle();
+        niat_sock_t cli = accept(srv, NULL, NULL);
+        if (cli == NIAT_INVALID_SOCK) {
+            int err = niat_sock_errno();
+            if (err == NIAT_E_INTR || err == NIAT_E_ABORTED) continue;
+            if (err == NIAT_E_MFILE || err == NIAT_E_NFILE) niat_evict_idle();
             return;
         }
-        if (cli >= NIAT_MAXFD) { close(cli); continue; }
+#ifdef _WIN32
+        int slot = niat_slot_alloc();
+        if (slot < 0) { niat_sock_close(cli); continue; }
+#else
+        if (cli >= NIAT_MAXFD) { niat_sock_close(cli); continue; }
+        int slot = cli;
+#endif
         char *buf = (char *)malloc(NIAT_REQMAX + 1);
-        if (!buf) { close(cli); return; }
+        if (!buf) {
+            niat_sock_close(cli);
+#ifdef _WIN32
+            niat_slot_release(slot);
+#endif
+            return;
+        }
+#ifdef _WIN32
+        niat_set_nonblock(cli);
+#endif
         int one = 1;
-        setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-        struct timeval tv = { NIAT_SEND_SEC, 0 };
-        setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        memset(&niat_conn[cli], 0, sizeof(NiatConn));
-        niat_conn[cli].buf = buf;
-        niat_conn[cli].last = niat_now();
-        if (cli > niat_maxfd) niat_maxfd = cli;
+        setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+        niat_set_sndtimeo(cli, NIAT_SEND_SEC);
+        memset(&niat_conn[slot], 0, sizeof(NiatConn));
+#ifdef _WIN32
+        niat_conn[slot].sock = cli;
+#endif
+        niat_conn[slot].buf = buf;
+        niat_conn[slot].last = niat_now();
+#ifndef _WIN32
+        if (slot > niat_maxfd) niat_maxfd = slot;
+#endif
     }
 }
 
-static void niat_read(int fd) {
-    NiatConn *c = &niat_conn[fd];
-    ssize_t n = recv(fd, c->buf + c->len, NIAT_REQMAX - c->len, MSG_DONTWAIT);
+static void niat_read(int slot) {
+    if (slot < 0 || slot >= NIAT_MAXFD || !niat_conn[slot].buf) return;
+    NiatConn *c = &niat_conn[slot];
+    if (c->len >= NIAT_REQMAX) { niat_drop(slot); return; }
+#ifdef _WIN32
+    int n = niat_recv_nb(c->sock, c->buf + c->len, NIAT_REQMAX - c->len);
+#else
+    ssize_t n = niat_recv_nb(slot, c->buf + c->len, NIAT_REQMAX - c->len);
+#endif
     if (n < 0) {
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) niat_drop(fd);
+        int err = niat_sock_errno();
+        if (err != NIAT_E_AGAIN && err != NIAT_E_WOULDBLOCK && err != NIAT_E_INTR) niat_drop(slot);
         return;
     }
     if (n == 0) c->eof = 1;
     c->len += (size_t)n;
     c->last = niat_now();
-    if (niat_parse(c) < 0 || (c->eof && !c->req_len)) niat_drop(fd);
+    if (niat_parse(c) < 0 || (c->eof && !c->req_len)) niat_drop(slot);
 }
 
-/* Kembalikan fd klien yang request-nya sudah utuh. */
+/* Kembalikan slot klien (Linux: fd) yang request-nya sudah utuh. */
 static long niat_http_accept(long srv) {
-    static struct pollfd pf[NIAT_MAXFD + 1];
+    static niat_pollfd_t pf[NIAT_MAXFD + 1];
+#ifdef _WIN32
+    static int pf_slot[NIAT_MAXFD + 1];
+    if (srv < 0 || srv >= niat_listener_count) return -1;
+    niat_sock_t srv_sock = niat_listeners[srv];
+#else
+    niat_sock_t srv_sock = (niat_sock_t)srv;
+#endif
     /* request sebelumnya tidak dijawab program: tutup supaya tidak berulang */
     if (niat_current >= 0) niat_drop(niat_current);
 
     for (;;) {
         /* satu putaran: layani semua yang siap sebelum poll lagi (adil) */
         while (niat_cursor <= niat_maxfd) {
-            int fd = niat_cursor++;
-            if (niat_conn[fd].buf && niat_conn[fd].req_len) return niat_current = fd;
+            int slot = niat_cursor++;
+            if (niat_conn[slot].buf && niat_conn[slot].req_len) return niat_current = slot;
         }
         niat_cursor = 0;
 
         int n = 0, ready = 0;
         time_t now = niat_now();
-        pf[n].fd = (int)srv; pf[n].events = POLLIN; pf[n].revents = 0; n++;
-        for (int fd = 0; fd <= niat_maxfd; fd++) {
-            NiatConn *c = &niat_conn[fd];
+        pf[n].fd = srv_sock; pf[n].events = NIAT_POLL_IN; pf[n].revents = 0;
+#ifdef _WIN32
+        pf_slot[n] = -1;
+#endif
+        n++;
+        for (int slot = 0; slot <= niat_maxfd; slot++) {
+            NiatConn *c = &niat_conn[slot];
             if (!c->buf) continue;
             if (c->req_len) { ready = 1; continue; }
-            if (now - c->last > NIAT_IDLE_SEC) { niat_drop(fd); continue; }
-            pf[n].fd = fd; pf[n].events = POLLIN; pf[n].revents = 0; n++;
+            if (now - c->last > NIAT_IDLE_SEC) { niat_drop(slot); continue; }
+            pf[n].fd = niat_slot_sock(slot); pf[n].events = NIAT_POLL_IN; pf[n].revents = 0;
+#ifdef _WIN32
+            pf_slot[n] = slot;
+#endif
+            n++;
         }
-        if (poll(pf, (nfds_t)n, ready ? 0 : 1000) < 0) {
-            if (errno == EINTR) continue;
-            perror("[Niat HTTP] poll");
+        if (niat_poll(pf, n, ready ? 0 : 1000) < 0) {
+            if (niat_sock_errno() == NIAT_E_INTR) continue;
+            niat_sock_perror("[Niat HTTP] poll");
             exit(1);
         }
-        for (int i = 1; i < n; i++)
-            if (pf[i].revents) niat_read(pf[i].fd);
-        if (pf[0].revents) niat_accept_all((int)srv);
+        for (int i = 1; i < n; i++) {
+            if (pf[i].revents) {
+#ifdef _WIN32
+                niat_read(pf_slot[i]);
+#else
+                niat_read(pf[i].fd);
+#endif
+            }
+        }
+        if (pf[0].revents) niat_accept_all(srv_sock);
     }
 }
 
@@ -221,10 +426,15 @@ static const char *niat_http_reason(long code) {
 }
 
 static int niat_http_send_all(int cli, const char *buf, size_t len, int flags) {
+    niat_sock_t s = niat_slot_sock(cli);
     size_t off = 0;
     while (off < len) {
-        ssize_t n = send(cli, buf + off, len - off, flags | MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
+#ifdef _WIN32
+        int n = niat_send_chunk(s, buf + off, len - off, flags);
+#else
+        ssize_t n = niat_send_chunk(s, buf + off, len - off, flags);
+#endif
+        if (n < 0 && niat_sock_errno() == NIAT_E_INTR) continue;
         if (n <= 0) return -1;
         off += (size_t)n;
     }
