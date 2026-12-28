@@ -192,6 +192,8 @@ python3 tests/test_v152.py
 
 ### Mode Aman (`--safe`)
 
+> Build native (`--build`, `--win`) kini memakai mode aman secara default; matikan dengan `--unsafe`. Target `--wasm` tetap *opt-in* lewat `--safe`.
+
 Secara default, build C dan WASM tidak menyisipkan pengecekan batas indeks agar tetap tanpa overhead runtime tambahan. Tambahkan flag `--safe` untuk mengaktifkan *bounds checking* pada akses dan penulisan list lokal, global, maupun parameter list fungsi (termasuk parameter array yang diteruskan dari JavaScript lewat `alloc_f64` pada target WASM):
 
 ```bash
