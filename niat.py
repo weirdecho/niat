@@ -129,6 +129,19 @@ class _NiatDict(dict):
     def copy(self):
         return _NiatDict(self)
 
+_OPERATOR_PY = [
+    (r'&&', ' and '), (r'\|\|', ' or '), (r'!(?!=)', ' not '),
+    (r'\bdan\b', 'and'), (r'\batau\b', 'or'), (r'\bbukan\b', 'not'),
+]
+
+def _ke_python(eksp):
+    """Ubah operator logika Niat ke Python, tanpa menyentuh isi tanda kutip."""
+    bagian = re.split(r'("(?:\\.|[^"\\])*")', eksp)
+    for i in range(0, len(bagian), 2):
+        for pola, ganti in _OPERATOR_PY:
+            bagian[i] = re.sub(pola, ganti, bagian[i])
+    return "".join(bagian).strip()
+
 class NiatError(Exception):
     """Ekspresi tidak bisa dievaluasi (nama tak dikenal, bagi nol, index salah, dll.)."""
 
@@ -284,7 +297,9 @@ def jalankan_niat(kode, cli_args=None):
             return eksp[1:-1]
 
         try:
+            kode_py = _ke_python(eksp)
             niat_builtins = {
+                "benar": 1, "salah": 0, "true": 1, "false": 0,
                 "rapikan": lambda s: str(s).strip(),
                 "trim": lambda s: str(s).strip(),
                 "besar": lambda s: str(s).upper(),
@@ -316,7 +331,7 @@ def jalankan_niat(kode, cli_args=None):
                 _fn: (lambda *a, _n=_fn: _panggil_fungsi_vals(_n, list(a)))
                 for _fn in fungsi
             }
-            if any(_op in eksp for _op in ("&", "|", "^", "<<", ">>")):
+            if any(_op in kode_py for _op in ("&", "|", "^", "<<", ">>")):
                 import ast as _ast
                 _bit_map = {
                     _ast.BitAnd: "_niat_bit_and",
@@ -347,11 +362,11 @@ def jalankan_niat(kode, cli_args=None):
                             )
                         return node
 
-                _tree = _BitRewrite().visit(_ast.parse(eksp, mode="eval"))
+                _tree = _BitRewrite().visit(_ast.parse(kode_py, mode="eval"))
                 _ast.fix_missing_locations(_tree)
                 _code = compile(_tree, "<niat>", "eval")
                 return eval(_code, {"__builtins__": {}, **niat_builtins, **_bit_helpers, **user_fns}, env)
-            return eval(eksp, {"__builtins__": {}, **niat_builtins, **user_fns}, env)
+            return eval(kode_py, {"__builtins__": {}, **niat_builtins, **user_fns}, env)
         except NiatError:
             raise
         except Exception as e:

@@ -57,3 +57,21 @@ def test_key_dict_yang_belum_ada_sama_dengan_hasil_build(tmp_path):
     ri, bi = r.stdout.split(), b.stdout.split()
     assert ri[:2] == bi[:2] == ["belum", "ada"]
     assert [float(x) for x in ri[2:]] == [float(x) for x in bi[2:]] == [2.0, 5.0]
+
+
+@pytest.mark.parametrize("kondisi,hasil", [
+    ('a > 2 dan a < 3', ""),
+    ('a > 2 atau a < 3', "ya"),
+    ('bukan a > 2', ""),
+    ('!(a < 2) && benar', "ya"),
+    ('a != 5 || salah', ""),
+])
+def test_operator_logika(tmp_path, kondisi, hasil):
+    r = jalankan(tmp_path, f'a = 5\njika {kondisi}\n    tampil "ya"\nselesai\n')
+    assert r.returncode == 0, r.stdout
+    assert r.stdout.strip() == hasil
+
+
+def test_kata_dan_di_dalam_teks_tidak_diubah(tmp_path):
+    r = jalankan(tmp_path, 'tampil "kamu dan aku ! atau dia"\n')
+    assert r.stdout.strip() == "kamu dan aku ! atau dia"
