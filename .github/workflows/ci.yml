@@ -63,3 +63,135 @@ jobs:
         run: |
           python3 -m pip install pytest
           python3 -m pytest -q -rs tests
+
+  win-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Cross-compile smoke binary via --win & inspect DLLs
+        run: |
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          Path("smoke_win.nt").write_text(
+              'tampil "halo dari windows"\n'
+              'w = waktu_ms()\n'
+              'jika w >= 0\n'
+              '    tampil "waktu_ok"\n'
+              'selesai\n'
+              'a = [10]\n'
+              'a[0] %= 3\n'
+              'tampil a[0]\n'
+              'd = {"k": "nilai"}\n'
+              'd2 = d\n'
+              'tampil d2["k"]\n'
+              'xs = ["satu", "dua"]\n'
+              'untuk setiap x di xs\n'
+              '    xs = ["ganti"]\n'
+              '    tampil x\n'
+              'selesai\n'
+              'coba\n'
+              '    z = angka("bukan_angka")\n'
+              '    tampil z\n'
+              'tangkap\n'
+              '    tampil "tangkap_ok"\n'
+              'selesai\n',
+              encoding="utf-8",
+          )
+          PYEOF
+          python3 niat.py --win smoke_win.nt --keep-c -o smoke_win.exe
+          file smoke_win.exe
+          echo "=== DLL Name (default --win) ==="
+          x86_64-w64-mingw32-objdump -p smoke_win.exe | grep "DLL Name" || true
+          if x86_64-w64-mingw32-objdump -p smoke_win.exe | grep -qiE "libwinpthread-1\.dll|libgcc_s_"; then
+            echo "::warning::smoke_win.exe (default --win) bergantung pada runtime DLL MinGW"
+          fi
+          echo "=== Cek static build ==="
+          x86_64-w64-mingw32-gcc -O3 -s -static smoke_win.exe.c -o smoke_win_static.exe -lm
+          x86_64-w64-mingw32-objdump -p smoke_win_static.exe | grep "DLL Name" || true
+          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_win_static.exe
+
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Unit tests niatWin Level 1
+        env:
+          NIAT_LIGHT_TESTS: '1'
+        run: |
+          python -m pip install pytest
+          python -m pytest tests/test_win_cli.py -v
+
+      - name: Native MinGW smoke build, run & DLL check
+        shell: bash
+        run: |
+          which gcc || true
+          gcc --version | head -n 2 || true
+          python - << 'PYEOF'
+          from pathlib import Path
+          Path("smoke_win.nt").write_text(
+              'tampil "halo dari windows"\n'
+              'w = waktu_ms()\n'
+              'jika w >= 0\n'
+              '    tampil "waktu_ok"\n'
+              'selesai\n'
+              'a = [10]\n'
+              'a[0] %= 3\n'
+              'tampil a[0]\n'
+              'd = {"k": "nilai"}\n'
+              'd2 = d\n'
+              'tampil d2["k"]\n'
+              'xs = ["satu", "dua"]\n'
+              'untuk setiap x di xs\n'
+              '    xs = ["ganti"]\n'
+              '    tampil x\n'
+              'selesai\n'
+              'coba\n'
+              '    z = angka("bukan_angka")\n'
+              '    tampil z\n'
+              'tangkap\n'
+              '    tampil "tangkap_ok"\n'
+              'selesai\n',
+              encoding="utf-8",
+          )
+          PYEOF
+          python niat.py --build smoke_win.nt --keep-c -o smoke_win.exe
+          ./smoke_win.exe > smoke_out.txt
+          cat smoke_out.txt
+          python - << 'PYEOF'
+          from pathlib import Path
+          lines = Path("smoke_out.txt").read_text(encoding="utf-8").splitlines()
+          expected = ["halo dari windows", "waktu_ok", "1", "nilai", "satu", "dua", "tangkap_ok"]
+          assert lines == expected, f"Output tidak cocok: {lines!r} != {expected!r}"
+          print("WINDOWS_SMOKE_OUTPUT_OK")
+          PYEOF
+          if command -v objdump >/dev/null 2>&1; then
+            echo "=== DLL Name (native --build) ==="
+            objdump -p smoke_win.exe | grep "DLL Name" || true
+            if objdump -p smoke_win.exe | grep -qiE "libwinpthread-1\.dll|libgcc_s_"; then
+              echo "::warning::smoke_win.exe (native --build) bergantung pada runtime DLL MinGW"
+            fi
+          fi
+          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_out.txt
