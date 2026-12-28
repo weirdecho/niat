@@ -265,6 +265,16 @@ def jalankan_niat(kode, cli_args=None):
                 "gabung": lambda lst, sep: str(sep).join(str(x) for x in lst),
                 "baca": _niat_baca_file,
                 "read": _niat_baca_file,
+                "abs": lambda x: abs(float(x)),
+                "min": lambda a, b: float(a) if float(a) <= float(b) else float(b),
+                "max": lambda a, b: float(a) if float(a) >= float(b) else float(b),
+                "sign": lambda x: (lambda v: 1.0 if v > 0.0 else (-1.0 if v < 0.0 else (0.0 if v == 0.0 else v)))(float(x)),
+                "approach": lambda cur, target, step: (
+                    lambda c, t, d: (
+                        (c + d if c + d < t else t) if c < t else
+                        ((c - d if c - d > t else t) if c > t else t)
+                    )
+                )(float(cur), float(target), abs(float(step))),
             }
             user_fns = {
                 _fn: (lambda *a, _n=_fn: _panggil_fungsi_vals(_n, list(a)))
