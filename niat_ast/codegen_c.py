@@ -654,6 +654,13 @@ class CCodeGen:
             return scope.get(nm, "unknown")
         return _infer_expr_type(expr, scope, self.info.funcs)
 
+    def _pembagi(self, expr, kode: str) -> str:
+        """Bungkus pembagi agar bagi nol jadi error saat jalan (native saja)."""
+        if self.wasm or (isinstance(expr, (A.IntLit, A.FloatLit)) and float(expr.value) != 0.0):
+            return kode
+        fn = "niat_nzd" if "double" in kode or isinstance(expr, A.FloatLit) else "niat_nz"
+        return f"{fn}({kode})"
+
     def _tolak_wadah(self, t: str, node):
         """list/dict belum bisa diubah jadi teks di native; tanpa ini hasilnya alamat memori atau error gcc."""
         if t == "dict" or t.startswith("list_"):
@@ -817,11 +824,11 @@ class CCodeGen:
             if rt == "str" and expr.op in ("+", "-", "*", "/", "%"):
                 re_ = f"niat_str_to_double({re_})"
             if expr.op == "/":
-                return f"((double)({le}) / (double)({re_}))"
+                return f"((double)({le}) / {self._pembagi(expr.right, f'(double)({re_})')})"
             if expr.op == "%":
                 if lt in ("double", "str") or rt in ("double", "str"):
-                    return f"niat_fmod((double)({le}), (double)({re_}))"
-                return f"niat_imod((long)({le}), (long)({re_}))"
+                    return f"niat_fmod((double)({le}), {self._pembagi(expr.right, f'(double)({re_})')})"
+                return f"niat_imod((long)({le}), {self._pembagi(expr.right, f'(long)({re_})')})"
             return f"(({le}) {expr.op} ({re_}))"
         if isinstance(expr, A.Index):
             tt = self._expr_type(expr.target, scope, rename)
@@ -1280,16 +1287,17 @@ class CCodeGen:
                 elif node.op == "+=" and t == "str":
                     out.append(f"{indent}{lhs} = niat_concat_ss({lhs}, {self._emit_to_str(node.value, scope, promoted, rename)});")
                 elif node.op == "/=":
-                    out.append(f"{indent}{lhs} = ((double)({lhs}) / (double)({self._emit_expr(node.value, scope, promoted, rename)}));")
+                    bagi = self._pembagi(node.value, f"(double)({self._emit_expr(node.value, scope, promoted, rename)})")
+                    out.append(f"{indent}{lhs} = ((double)({lhs}) / {bagi});")
                 elif node.op == "%=":
                     vt = self._expr_type(node.value, scope, rename)
                     ve = self._emit_expr(node.value, scope, promoted, rename)
                     if vt == "str":
                         ve = f"niat_str_to_double({ve})"
                     if t in ("double", "str") or vt in ("double", "str"):
-                        out.append(f"{indent}{lhs} = niat_fmod((double)({lhs}), (double)({ve}));")
+                        out.append(f"{indent}{lhs} = niat_fmod((double)({lhs}), {self._pembagi(node.value, f'(double)({ve})')});")
                     else:
-                        out.append(f"{indent}{lhs} = niat_imod((long)({lhs}), (long)({ve}));")
+                        out.append(f"{indent}{lhs} = niat_imod((long)({lhs}), {self._pembagi(node.value, f'(long)({ve})')});")
                 elif (
                     node.op == "="
                     and isinstance(node.value, A.Var)
@@ -1725,7 +1733,7 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
         code = code.replace(tanda, _TEKS_C + _MILIK_STR_C + tanda, 1)
         tanda_scope = "static inline NiatDict niat_dict_clone(const NiatDict* src) {"
         assert tanda_scope in code, "Anchor niat_dict_clone tidak ditemukan di runtime C"
-        code = code.replace(tanda_scope, _IMOD_C + _BITWISE_C + _TRY_SCOPE_C + tanda_scope, 1)
+        code = code.replace(tanda_scope, _IMOD_C + _BITWISE_C + _TRY_SCOPE_C + _BAGI_NOL_C + tanda_scope, 1)
         if "if (_niat_in_try) longjmp(_niat_jmp, 1);" in code:
             assert "#include <setjmp.h>" in code, "Header <setjmp.h> tidak ditemukan di runtime C"
             code = code.replace(
@@ -1742,6 +1750,16 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
         code = _wasm_math_prelude(prog) + code
     return code
 
+
+_BAGI_NOL_C = r'''static inline void niat_cek_nol(int nol) {
+    if (!nol) return;
+    if (_niat_in_try) niat_throw();
+    fprintf(stderr, "[Niat Error] Tidak bisa membagi dengan nol.\\n");
+    exit(1);
+}
+static inline long niat_nz(long b) { niat_cek_nol(b == 0L); return b; }
+static inline double niat_nzd(double b) { niat_cek_nol(b == 0.0); return b; }
+'''
 
 _POOL_C = r'''/* Temporary string: dicatat di sini, dibebaskan per putaran loop / akhir fungsi. */
 static char niat_kosong[1];
