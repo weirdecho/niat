@@ -268,6 +268,7 @@ class CCodeGen:
         self._dalam_fungsi = False
         self._cur_str_scope_active = False
         self._cur_fe_scopes: List[Tuple[str, str]] = []
+        self._cur_try_saves: List[Tuple[str, str]] = []
 
     def next_id(self, prefix: str) -> str:
         self.tmp_id += 1
@@ -413,19 +414,31 @@ class CCodeGen:
                 self._str_milik = self._str_hoisted(sig.local_types, excl)
                 self._cur_str_scope_active = False
                 self._cur_fe_scopes = []
+                self._cur_try_saves = []
                 if not self.wasm:
                     body_lines.insert(0, "    size_t _niat_fm = niat_tmp_mark(); (void)_niat_fm;")
                     for p_nm in sig.params:
                         if sig.param_types[p_nm] == "str" and _menulis(stmt.body, p_nm):
                             body_lines.append(f"    {p_nm} = niat_salin({p_nm});")
                             self._str_milik.append(p_nm)
-                    if self._str_milik:
-                        slots = ", ".join(f"&{nm}" for nm in self._str_milik)
-                        body_lines.append(f"    char** _niat_sc_slots[] = {{ {slots} }};")
+                    if self._str_milik or self._cur_raii_vars:
                         body_lines.append("    NiatStrScope _niat_sc;")
                         body_lines.append("    int _niat_sc_pushed = 0;")
+                        if self._str_milik:
+                            slots = ", ".join(f"&{nm}" for nm in self._str_milik)
+                            body_lines.append(f"    char** _niat_sc_slots[] = {{ {slots} }};")
+                        if self._cur_raii_vars:
+                            rslots = ", ".join(self._emit_raii_slot(nm, t) for nm, t in self._cur_raii_vars)
+                            body_lines.append(f"    NiatRaiiSlot _niat_raii_slots[] = {{ {rslots} }};")
                         body_lines.append("    if (_niat_in_try) {")
-                        body_lines.append(f"        _niat_sc.slots = _niat_sc_slots; _niat_sc.n = {len(self._str_milik)};")
+                        if self._str_milik:
+                            body_lines.append(f"        _niat_sc.slots = _niat_sc_slots; _niat_sc.n = {len(self._str_milik)};")
+                        else:
+                            body_lines.append("        _niat_sc.slots = NULL; _niat_sc.n = 0;")
+                        if self._cur_raii_vars:
+                            body_lines.append(f"        _niat_sc.raii = _niat_raii_slots; _niat_sc.raii_n = {len(self._cur_raii_vars)};")
+                        else:
+                            body_lines.append("        _niat_sc.raii = NULL; _niat_sc.raii_n = 0;")
                         body_lines.append("        _niat_sc.prev = _niat_scope_top; _niat_scope_top = &_niat_sc; _niat_sc_pushed = 1;")
                         body_lines.append("    }")
                         self._cur_str_scope_active = True
@@ -491,6 +504,7 @@ class CCodeGen:
         self._dalam_fungsi = False
         self._cur_str_scope_active = False
         self._cur_fe_scopes = []
+        self._cur_try_saves = []
         self._str_milik = self._str_hoisted(self.info.global_types, main_excl)
         self._emit_block(
             main_stmts_emit,
@@ -579,6 +593,17 @@ class CCodeGen:
             )
         if t == "dict":
             return f"{indent}niat_dict_free(&{name});"
+        return ""
+
+    def _emit_raii_slot(self, name: str, t: str) -> str:
+        if t == "list_double":
+            return f"{{ NIAT_RAII_DOUBLE_LIST, {{ .d = &{name} }}, &{name}_len, &{name}_cap }}"
+        if t == "list_long":
+            return f"{{ NIAT_RAII_LONG_LIST, {{ .l = &{name} }}, &{name}_len, &{name}_cap }}"
+        if t == "list_str":
+            return f"{{ NIAT_RAII_STR_LIST, {{ .s = &{name} }}, &{name}_len, &{name}_cap }}"
+        if t == "dict":
+            return f"{{ NIAT_RAII_DICT, {{ .dict = &{name} }}, NULL, NULL }}"
         return ""
 
     def _emit_raii_frees(self, indent: str) -> List[str]:
@@ -1357,6 +1382,9 @@ class CCodeGen:
                         frees.append(f"{indent}    if ({_p}) _niat_scope_top = {_s}.prev;")
                     if self._cur_str_scope_active:
                         frees.append(f"{indent}    if (_niat_sc_pushed) _niat_scope_top = _niat_sc.prev;")
+                    if self._cur_try_saves:
+                        _pt, _ps, _pj = self._cur_try_saves[0]
+                        frees.append(f"{indent}    _niat_in_try = {_pt}; _niat_try_sc_target = {_ps}; _niat_jmp_top = {_pj};")
                     if self._dalam_fungsi:
                         frees.append(f"{indent}    niat_tmp_lepas(_niat_fm);")
                     if node.value is None:
@@ -1466,6 +1494,7 @@ class CCodeGen:
                     )
                     pakai_snap = mutasi_list and not (self.wasm and elem_t == "str")
                     snap = None
+                    snap_sc = snap_pushed = None
                     if pakai_snap:
                         snap = self.next_id("sn")
                         sni = self.next_id("sni")
@@ -1480,6 +1509,17 @@ class CCodeGen:
                             f"{push_fn}(&{snap}, &{snap}_len, &{snap}_cap, {cast_e}({self._list_data(lname)}[{sni}]));"
                         )
                         self._cur_raii_vars.append((snap, lt))
+                        if not self.wasm:
+                            snap_sc = self.next_id("sc")
+                            snap_pushed = self.next_id("scp")
+                            out.append(f"{indent}NiatRaiiSlot {snap_sc}_raii[] = {{ {self._emit_raii_slot(snap, lt)} }};")
+                            out.append(f"{indent}NiatStrScope {snap_sc}; int {snap_pushed} = 0;")
+                            out.append(
+                                f"{indent}if (_niat_in_try) {{ {snap_sc}.slots = NULL; {snap_sc}.n = 0; "
+                                f"{snap_sc}.raii = {snap_sc}_raii; {snap_sc}.raii_n = 1; "
+                                f"{snap_sc}.prev = _niat_scope_top; _niat_scope_top = &{snap_sc}; {snap_pushed} = 1; }}"
+                            )
+                            self._cur_fe_scopes.append((snap_pushed, snap_sc))
                         src_len = f"{snap}_len"
                         src_data = snap
                     else:
@@ -1517,7 +1557,11 @@ class CCodeGen:
                             fe_pushed = self.next_id("scp")
                             out.append(f"{indent}char** {fe_sc}_slots[] = {{ &{node.var} }};")
                             out.append(f"{indent}NiatStrScope {fe_sc}; int {fe_pushed} = 0;")
-                            out.append(f"{indent}if (_niat_in_try) {{ {fe_sc}.slots = {fe_sc}_slots; {fe_sc}.n = 1; {fe_sc}.prev = _niat_scope_top; _niat_scope_top = &{fe_sc}; {fe_pushed} = 1; }}")
+                            out.append(
+                                f"{indent}if (_niat_in_try) {{ {fe_sc}.slots = {fe_sc}_slots; {fe_sc}.n = 1; "
+                                f"{fe_sc}.raii = NULL; {fe_sc}.raii_n = 0; "
+                                f"{fe_sc}.prev = _niat_scope_top; _niat_scope_top = &{fe_sc}; {fe_pushed} = 1; }}"
+                            )
                             self._cur_fe_scopes.append((fe_pushed, fe_sc))
                         self._emit_loop(header, node.body, out, loop_scope, promoted, loop_ren, indent, ret_type,
                                         awal=[f"{indent}    niat_str_set(&{node.var}, {elem});"])
@@ -1527,23 +1571,39 @@ class CCodeGen:
                         out.append(f"{indent}niat_str_buang(&{node.var}); }} }}")
                         self._str_milik = simpan
                     if pakai_snap and snap:
+                        if snap_pushed and snap_sc:
+                            self._cur_fe_scopes.pop()
+                            out.append(f"{indent}if ({snap_pushed}) _niat_scope_top = {snap_sc}.prev;")
                         self._cur_raii_vars.pop()
                         out.append(self._emit_free_var(snap, lt, indent))
                         out.append(f"{indent}}}")
 
             elif isinstance(node, A.TryCatch):
                 if not self.wasm:
+                    prev_try = self.next_id("ptry")
+                    prev_sc = self.next_id("psc")
+                    jb = self.next_id("jb")
+                    prev_jb = self.next_id("pjb")
                     out.append(f"{indent}{{")
                     out.append(f"{indent}    size_t _niat_try_tm = niat_tmp_mark();")
+                    out.append(f"{indent}    int {prev_try} = _niat_in_try;")
+                    out.append(f"{indent}    NiatStrScope* {prev_sc} = _niat_try_sc_target;")
+                    out.append(f"{indent}    jmp_buf {jb};")
+                    out.append(f"{indent}    jmp_buf* {prev_jb} = _niat_jmp_top;")
                     out.append(f"{indent}    _niat_try_sc_target = _niat_scope_top;")
+                    out.append(f"{indent}    _niat_jmp_top = &{jb};")
                     out.append(f"{indent}    _niat_in_try = 1;")
-                    out.append(f"{indent}    if (setjmp(_niat_jmp) == 0) {{")
+                    out.append(f"{indent}    if (setjmp({jb}) == 0) {{")
+                    self._cur_try_saves.append((prev_try, prev_sc, prev_jb))
                     self._emit_block(node.try_body, out, scope, promoted, rename, indent + "        ", ret_type)
-                    out.append(f"{indent}        _niat_in_try = 0;")
-                    out.append(f"{indent}        _niat_try_sc_target = NULL;")
+                    self._cur_try_saves.pop()
+                    out.append(f"{indent}        _niat_in_try = {prev_try};")
+                    out.append(f"{indent}        _niat_try_sc_target = {prev_sc};")
+                    out.append(f"{indent}        _niat_jmp_top = {prev_jb};")
                     out.append(f"{indent}    }} else {{")
-                    out.append(f"{indent}        _niat_in_try = 0;")
-                    out.append(f"{indent}        _niat_try_sc_target = NULL;")
+                    out.append(f"{indent}        _niat_in_try = {prev_try};")
+                    out.append(f"{indent}        _niat_try_sc_target = {prev_sc};")
+                    out.append(f"{indent}        _niat_jmp_top = {prev_jb};")
                     out.append(f"{indent}        niat_tmp_lepas(_niat_try_tm);")
                     self._emit_block(node.catch_body, out, scope, promoted, rename, indent + "        ", ret_type)
                     out.append(f"{indent}    }}")
@@ -1577,6 +1637,9 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
     if not wasm:
         tanda = "static char* niat_tanya("
         code = code.replace(tanda, _TEKS_C + _MILIK_STR_C + tanda, 1)
+        tanda_scope = "static inline NiatDict niat_dict_clone(const NiatDict* src) {"
+        assert tanda_scope in code, "Anchor niat_dict_clone tidak ditemukan di runtime C"
+        code = code.replace(tanda_scope, _TRY_SCOPE_C + tanda_scope, 1)
         if "if (_niat_in_try) longjmp(_niat_jmp, 1);" in code:
             assert "#include <setjmp.h>" in code, "Header <setjmp.h> tidak ditemukan di runtime C"
             code = code.replace(
@@ -1709,31 +1772,6 @@ static void niat_str_buang(char** slot) {
     *slot = niat_kosong;
 }
 
-typedef struct NiatStrScope {
-    char*** slots;
-    size_t n;
-    struct NiatStrScope* prev;
-} NiatStrScope;
-static NiatStrScope* _niat_scope_top = NULL;
-
-static NiatStrScope* _niat_try_sc_target = NULL;
-
-static inline void niat_scope_drain(NiatStrScope* target) {
-    while (_niat_scope_top && _niat_scope_top != target) {
-        NiatStrScope* sc = _niat_scope_top;
-        _niat_scope_top = sc->prev;
-        for (size_t i = 0; i < sc->n; i++) {
-            niat_str_buang(sc->slots[i]);
-        }
-    }
-}
-
-static void niat_throw(void) {
-    niat_scope_drain(_niat_try_sc_target);
-    _niat_try_sc_target = NULL;
-    longjmp(_niat_jmp, 1);
-}
-
 static void niat_str_set(char** slot, const char* v) {
     char* d = niat_salin(v);
     niat_str_buang(slot);
@@ -1748,6 +1786,74 @@ static void niat_str_tambah(char** slot, const char* v) {
     memcpy(d + la, v, lb + 1);
     niat_str_buang(slot);
     *slot = d;
+}
+
+'''
+
+_TRY_SCOPE_C = r'''enum {
+    NIAT_RAII_DOUBLE_LIST = 0,
+    NIAT_RAII_LONG_LIST = 1,
+    NIAT_RAII_STR_LIST = 2,
+    NIAT_RAII_DICT = 3
+};
+
+typedef struct NiatRaiiSlot {
+    int kind;
+    union {
+        double** d;
+        long** l;
+        char*** s;
+        NiatDict* dict;
+    } u;
+    long* len;
+    long* cap;
+} NiatRaiiSlot;
+
+typedef struct NiatStrScope {
+    char*** slots;
+    size_t n;
+    const NiatRaiiSlot* raii;
+    size_t raii_n;
+    struct NiatStrScope* prev;
+} NiatStrScope;
+static NiatStrScope* _niat_scope_top = NULL;
+
+static NiatStrScope* _niat_try_sc_target = NULL;
+static jmp_buf* _niat_jmp_top = NULL;
+
+static inline void niat_scope_drain(NiatStrScope* target) {
+    while (_niat_scope_top && _niat_scope_top != target) {
+        NiatStrScope* sc = _niat_scope_top;
+        _niat_scope_top = sc->prev;
+        for (size_t i = 0; i < sc->n; i++) {
+            niat_str_buang(sc->slots[i]);
+        }
+        for (size_t i = 0; i < sc->raii_n; i++) {
+            const NiatRaiiSlot* r = &sc->raii[i];
+            if (r->kind == NIAT_RAII_DOUBLE_LIST) {
+                if (*r->u.d) { free(*r->u.d); *r->u.d = NULL; }
+                *r->len = 0; *r->cap = 0;
+            } else if (r->kind == NIAT_RAII_LONG_LIST) {
+                if (*r->u.l) { free(*r->u.l); *r->u.l = NULL; }
+                *r->len = 0; *r->cap = 0;
+            } else if (r->kind == NIAT_RAII_STR_LIST) {
+                if (*r->u.s) {
+                    for (long _j = 0; _j < *r->len; _j++) free((*r->u.s)[_j]);
+                    free(*r->u.s);
+                    *r->u.s = NULL;
+                }
+                *r->len = 0; *r->cap = 0;
+            } else if (r->kind == NIAT_RAII_DICT) {
+                niat_dict_free(r->u.dict);
+            }
+        }
+    }
+}
+
+static void niat_throw(void) {
+    niat_scope_drain(_niat_try_sc_target);
+    _niat_try_sc_target = NULL;
+    longjmp(_niat_jmp_top ? *_niat_jmp_top : _niat_jmp, 1);
 }
 
 '''
