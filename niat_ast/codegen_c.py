@@ -292,7 +292,7 @@ class CCodeGen:
                     '\nstatic inline long niat_bounds_check(long idx, long len, int line) { (void)line; if (idx < 0 || idx >= len) { __builtin_trap(); } return idx; }\n'
                 )
             else:
-                runtime = runtime + '\nstatic inline long niat_bounds_check(long idx, long len, int line) { if (idx < 0 || idx >= len) { fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\\n", line, idx, len); exit(1); } return idx; }\n'
+                runtime = runtime + '\n' + _PROTO_BATAS + '\n'
         func_chunks: List[str] = []
         main_stmts: List[object] = []
         func_protos: List[str] = []
@@ -1733,7 +1733,7 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
         code = code.replace(tanda, _TEKS_C + _MILIK_STR_C + tanda, 1)
         tanda_scope = "static inline NiatDict niat_dict_clone(const NiatDict* src) {"
         assert tanda_scope in code, "Anchor niat_dict_clone tidak ditemukan di runtime C"
-        code = code.replace(tanda_scope, _IMOD_C + _BITWISE_C + _TRY_SCOPE_C + _BAGI_NOL_C + tanda_scope, 1)
+        code = code.replace(tanda_scope, _IMOD_C + _BITWISE_C + _TRY_SCOPE_C + _BAGI_NOL_C + (_BATAS_C if _PROTO_BATAS in code else '') + tanda_scope, 1)
         if "if (_niat_in_try) longjmp(_niat_jmp, 1);" in code:
             assert "#include <setjmp.h>" in code, "Header <setjmp.h> tidak ditemukan di runtime C"
             code = code.replace(
@@ -1750,6 +1750,18 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
         code = _wasm_math_prelude(prog) + code
     return code
 
+
+_PROTO_BATAS = 'static long niat_bounds_check(long idx, long len, int line);'
+
+_BATAS_C = r'''static long niat_bounds_check(long idx, long len, int line) {
+    if (idx < 0 || idx >= len) {
+        if (_niat_in_try) niat_throw();
+        fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\\n", line, idx, len);
+        exit(1);
+    }
+    return idx;
+}
+'''
 
 _BAGI_NOL_C = r'''static inline void niat_cek_nol(int nol) {
     if (!nol) return;
