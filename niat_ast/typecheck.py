@@ -1191,7 +1191,7 @@ def analyze(program: A.Program) -> TypeInfo:
                         changed = True
                 elif node.op == "+=" and scope.get(name) == "str":
                     pass
-                elif node.op in ("+=", "-=", "*="):
+                elif node.op in ("+=", "-=", "*=", "%="):
                     old = scope.get(name, "unknown")
                     if old == "str" or vt == "str":
                         new = "str"
