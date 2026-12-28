@@ -129,9 +129,9 @@ jobs:
               cli = http_accept(srv)
               p = http_path(cli)
               jika p == "/api"
-                  http_send(cli, "text/plain", "api_ok")
+                  http_status(cli, 200, "text/plain", "api_ok")
               lain
-                  http_send(cli, "text/plain", "halo:" + p)
+                  http_status(cli, 200, "text/plain", "halo:" + p)
               selesai
           selesai
           NTEOF
@@ -229,9 +229,9 @@ jobs:
               "    cli = http_accept(srv)\n"
               "    p = http_path(cli)\n"
               "    jika p == \"/api\"\n"
-              "        http_send(cli, \"text/plain\", \"api_ok\")\n"
+              "        http_status(cli, 200, \"text/plain\", \"api_ok\")\n"
               "    lain\n"
-              "        http_send(cli, \"text/plain\", \"halo:\" + p)\n"
+              "        http_status(cli, 200, \"text/plain\", \"halo:\" + p)\n"
               "    selesai\n"
               "selesai\n",
               encoding="utf-8",

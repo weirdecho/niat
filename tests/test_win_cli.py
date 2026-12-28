@@ -78,12 +78,9 @@ def test_win_command_tanpa_march_native_dan_flto(tmp_path):
 
 
 @pytest.mark.parametrize("snippet", [
-    "srv = http_listen(8080)
-",
-    "srv = http_dengar(8080)
-",
-    "srv = http_server(8080)
-",
+    "srv = http_listen(8080)\n",
+    "srv = http_dengar(8080)\n",
+    'http_html(0, "ok")\n',
 ])
 def test_win_mengizinkan_http_level2(tmp_path, snippet):
     src = tmp_path / "web.nt"
