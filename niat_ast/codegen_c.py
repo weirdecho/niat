@@ -1232,6 +1232,15 @@ class CCodeGen:
                     out.append(f"{indent}{lhs} = niat_concat_ss({lhs}, {self._emit_to_str(node.value, scope, promoted, rename)});")
                 elif node.op == "/=":
                     out.append(f"{indent}{lhs} = ((double)({lhs}) / (double)({self._emit_expr(node.value, scope, promoted, rename)}));")
+                elif node.op == "%=":
+                    vt = self._expr_type(node.value, scope, rename)
+                    ve = self._emit_expr(node.value, scope, promoted, rename)
+                    if vt == "str":
+                        ve = f"niat_str_to_double({ve})"
+                    if t in ("double", "str") or vt in ("double", "str"):
+                        out.append(f"{indent}{lhs} = niat_fmod((double)({lhs}), (double)({ve}));")
+                    else:
+                        out.append(f"{indent}{lhs} = (((long)({lhs})) % ((long)({ve})));")
                 elif (
                     node.op == "="
                     and isinstance(node.value, A.Var)
@@ -1305,6 +1314,13 @@ class CCodeGen:
                     if not self.wasm and tt == "list_str" and node.op in ("=", "+="):
                         fn = "niat_str_set" if node.op == "=" else "niat_str_tambah"
                         out.append(f"{indent}{fn}(&{slot}, {self._emit_to_str(node.value, scope, promoted, rename)});")
+                    elif node.op == "%=":
+                        vt = self._expr_type(node.value, scope, rename)
+                        if tt == "list_double" or vt in ("double", "str"):
+                            ve_n = f"niat_str_to_double({ve})" if vt == "str" else ve
+                            out.append(f"{indent}{slot} = niat_fmod((double)({slot}), (double)({ve_n}));")
+                        else:
+                            out.append(f"{indent}{slot} = (((long)({slot})) % ((long)({ve})));")
                     else:
                         out.append(f"{indent}{slot} {node.op} {ve};")
 

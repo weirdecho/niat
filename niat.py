@@ -463,8 +463,7 @@ def jalankan_niat(kode, cli_args=None):
                 _cn, _ca = _parse_top_call(baris)
                 panggil_fungsi(_cn, _ca)
                 idx += 1
-            elif re.match(r'^(\w+)\s*(\+=|-=|\*=|/=)\s*(.+)$', baris):
-                m_ca = re.match(r'^(\w+)\s*(\+=|-=|\*=|/=)\s*(.+)$', baris)
+            elif (m_ca := re.match(r'^(\w+)\s*(\+=|-=|\*=|/=|%=)\s*(.+)$', baris)):
                 kiri_ca, op_ca, kanan_ca = m_ca.group(1), m_ca.group(2), m_ca.group(3).strip()
                 _tgt_ca = borrow_aliases.get(kiri_ca, kiri_ca)
                 val_ca = evaluasi_ekspresi(kanan_ca)
@@ -480,12 +479,13 @@ def jalankan_niat(kode, cli_args=None):
                     _res_ca = cur_ca * val_ca
                 elif op_ca == "/=":
                     _res_ca = cur_ca / val_ca
+                elif op_ca == "%=":
+                    _res_ca = cur_ca % val_ca
                 env[_tgt_ca] = _res_ca
                 if _tgt_ca != kiri_ca:
                     env[kiri_ca] = _res_ca
                 idx += 1
-            elif re.match(r'^(\w+)\[(.+)\]\s*(\+=|-=|\*=|/=)\s*(.+)$', baris):
-                m_ica = re.match(r'^(\w+)\[(.+)\]\s*(\+=|-=|\*=|/=)\s*(.+)$', baris)
+            elif (m_ica := re.match(r'^(\w+)\[(.+)\]\s*(\+=|-=|\*=|/=|%=)\s*(.+)$', baris)):
                 _arr_name, _idx_expr, _op_ica, _kanan_ica = m_ica.group(1), m_ica.group(2), m_ica.group(3), m_ica.group(4).strip()
                 _tgt_obj = env.get(borrow_aliases.get(_arr_name, _arr_name))
                 if isinstance(_tgt_obj, (dict, list)):
@@ -502,6 +502,8 @@ def jalankan_niat(kode, cli_args=None):
                         _res_ica = _cur_ica * _val_ica
                     elif _op_ica == "/=":
                         _res_ica = _cur_ica / _val_ica
+                    elif _op_ica == "%=":
+                        _res_ica = _cur_ica % _val_ica
                     _tgt_obj[_k_ica] = _res_ica
                 idx += 1
             elif "=" in baris:

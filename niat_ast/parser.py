@@ -13,6 +13,7 @@ ASSIGN_OPS = {
     "MINUSEQ": "-=",
     "STAREQ": "*=",
     "SLASHEQ": "/=",
+    "PERCENTEQ": "%=",
 }
 
 COMP_OPS = {
