@@ -1,4 +1,5 @@
 import ast
+import dataclasses
 import os
 import re
 from pathlib import Path
@@ -350,6 +351,7 @@ class CCodeGen:
                 self._pure_borrows = self.info.func_pure_borrows.get(sig.name, set())
                 ro_consts = set(self.info.top_consts.keys()) - self.info.func_assigned_vars.get(stmt.name, set())
                 excl = set(sig.params) | self._pure_borrows | ro_consts
+                self._analyze_static_lists(stmt.body, sig.local_types, excl)
                 hoisted = self._emit_hoist_decls(sig.local_types, excl, "    ")
                 body_lines.extend(hoisted)
                 unsafe_raii, no_copy = _collect_raii_sets(stmt.body, sig.local_types, set(sig.params), raw_params=self.wasm)
@@ -358,7 +360,7 @@ class CCodeGen:
                 self._cur_raii_vars = [
                     (nm, sig.local_types[nm])
                     for nm in sorted(sig.local_types.keys())
-                    if nm not in excl and nm not in unsafe_raii and sig.local_types[nm] in _RAII_HEAP_TYPES
+                    if nm not in excl and nm not in unsafe_raii and nm not in self._cur_static_lists and sig.local_types[nm] in _RAII_HEAP_TYPES
                 ]
                 # Backing lokal _loc_{p} (native C) dan _wloc_{p} (WASM) untuk parameter yang di-assign ulang
                 rebound_ptr_params: Set[str] = set()
@@ -444,6 +446,7 @@ class CCodeGen:
                         body_lines.append("        _niat_sc.prev = _niat_scope_top; _niat_scope_top = &_niat_sc; _niat_sc_pushed = 1;")
                         body_lines.append("    }")
                         self._cur_str_scope_active = True
+                self._nonneg_long, self._nonneg_float = self._analyze_nonneg(stmt.body, dict(sig.local_types), set(sig.params))
                 self._emit_block(
                     stmt.body,
                     body_lines,
@@ -492,18 +495,19 @@ class CCodeGen:
             "    _niat_argv = argv;",
         ]
         main_excl = self._pure_borrows | set(self.info.top_consts.keys())
-        main_lines.extend(self._emit_hoist_decls(self.info.global_types, main_excl, "    "))
         main_stmts_emit = [
             s for s in main_stmts
             if not (isinstance(s, A.Assign) and s.op == "=" and s.name in self.info.top_consts)
         ]
+        self._analyze_static_lists(main_stmts_emit, self.info.global_types, main_excl)
+        main_lines.extend(self._emit_hoist_decls(self.info.global_types, main_excl, "    "))
         unsafe_main, main_no_copy = _collect_raii_sets(main_stmts_emit, self.info.global_types, raw_params=self.wasm)
         self._cur_no_copy = main_no_copy
         self._cur_unsafe_raii = unsafe_main
         self._cur_raii_vars = [
             (nm, self.info.global_types[nm])
             for nm in sorted(self.info.global_types.keys())
-            if nm not in main_excl and nm not in unsafe_main and self.info.global_types[nm] in _RAII_HEAP_TYPES
+            if nm not in main_excl and nm not in unsafe_main and nm not in self._cur_static_lists and self.info.global_types[nm] in _RAII_HEAP_TYPES
         ]
         self._cur_raii_set = {nm for nm, _ in self._cur_raii_vars}
         self._dalam_fungsi = False
@@ -512,6 +516,7 @@ class CCodeGen:
         self._cur_try_saves = []
         self._cur_loop_try_depth = []
         self._str_milik = self._str_hoisted(self.info.global_types, main_excl)
+        self._nonneg_long, self._nonneg_float = self._analyze_nonneg(main_stmts_emit, dict(self.info.global_types), set())
         self._emit_block(
             main_stmts_emit,
             main_lines,
@@ -551,6 +556,9 @@ class CCodeGen:
         return nm if nm in self._cur_list_ptr_params else f"&{nm}"
 
     def _list_len(self, nm: str) -> str:
+        slens = getattr(self, "_cur_static_lens", None)
+        if slens and nm in slens:
+            return f"{slens[nm]}L"
         return f"(*{nm}_len)" if nm in self._cur_list_ptr_params else f"{nm}_len"
 
     def _list_len_ptr(self, nm: str) -> str:
@@ -565,10 +573,176 @@ class CCodeGen:
     def _dict_ptr(self, nm: str) -> str:
         return nm if nm in self._cur_dict_ptr_params else f"&{nm}"
 
+    def _analyze_static_lists(self, stmts: List[object], scope: Dict[str, str], exclude: Set[str]):
+        import math
+        self._cur_static_lists: Dict[str, Tuple[str, str, List[str]]] = {}
+        self._cur_ro_u8_lists: Set[str] = set()
+        self._cur_static_lens: Dict[str, int] = {}
+
+        disqualified: Set[str] = set(exclude)
+        mutated: Set[str] = set()
+        assign_count: Dict[str, int] = {}
+        top_candidates: Dict[str, A.ListLit] = {}
+        seen_vars: Set[str] = set()
+
+        def _record_vars(x):
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return
+            if isinstance(x, (list, tuple)):
+                for it in x:
+                    _record_vars(it)
+                return
+            if isinstance(x, A.Var):
+                seen_vars.add(x.name)
+                return
+            if isinstance(x, A.Assign):
+                seen_vars.add(x.name)
+                _record_vars(x.value)
+                return
+            if dataclasses.is_dataclass(x):
+                for f in dataclasses.fields(x):
+                    _record_vars(getattr(x, f.name))
+
+        def _walk(x):
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return
+            if isinstance(x, (list, tuple)):
+                for it in x:
+                    _walk(it)
+                return
+            if isinstance(x, A.Index):
+                if not isinstance(x.target, A.Var):
+                    _walk(x.target)
+                _walk(x.index)
+                return
+            if isinstance(x, A.IndexAssign):
+                if isinstance(x.target, A.Var):
+                    mutated.add(x.target.name)
+                else:
+                    _walk(x.target)
+                _walk(x.index)
+                _walk(x.value)
+                return
+            if isinstance(x, A.Append):
+                if isinstance(x.target, A.Var):
+                    disqualified.add(x.target.name)
+                _walk(x.target)
+                _walk(x.value)
+                return
+            if isinstance(x, A.ForEach):
+                disqualified.add(x.var)
+                _walk(x.iterable)
+                _walk(x.body)
+                return
+            if isinstance(x, A.Borrow):
+                disqualified.add(x.target)
+                return
+            if isinstance(x, A.Move):
+                disqualified.add(x.target)
+                return
+            if isinstance(x, A.Var):
+                disqualified.add(x.name)
+                return
+            if isinstance(x, A.Assign):
+                assign_count[x.name] = assign_count.get(x.name, 0) + 1
+                if isinstance(x.value, A.Borrow):
+                    disqualified.add(x.name)
+                    disqualified.add(x.value.target)
+                    return
+                if isinstance(x.value, A.Move):
+                    disqualified.add(x.name)
+                    disqualified.add(x.value.target)
+                    return
+                _walk(x.value)
+                return
+            if dataclasses.is_dataclass(x):
+                for f in dataclasses.fields(x):
+                    _walk(getattr(x, f.name))
+
+        for s in stmts:
+            if (
+                isinstance(s, A.Assign)
+                and s.op == "="
+                and isinstance(s.value, A.ListLit)
+                and s.name not in seen_vars
+                and s.name not in exclude
+            ):
+                top_candidates[s.name] = s.value
+            _record_vars(s)
+
+        _walk(stmts)
+
+        def _const_num(it):
+            if isinstance(it, A.IntLit):
+                return ("int", int(it.value))
+            if isinstance(it, A.FloatLit):
+                fv = float(it.value)
+                return ("float", fv) if math.isfinite(fv) else None
+            if isinstance(it, A.UnaryOp) and it.op == "-":
+                if isinstance(it.operand, A.IntLit):
+                    return ("int", -int(it.operand.value))
+                if isinstance(it.operand, A.FloatLit):
+                    fv = -float(it.operand.value)
+                    return ("float", fv) if math.isfinite(fv) else None
+            return None
+
+        for nm, lit in top_candidates.items():
+            if nm in disqualified or assign_count.get(nm, 0) != 1:
+                continue
+            t = scope.get(nm)
+            items = lit.items
+            if not items or t not in ("list_long", "list_double"):
+                continue
+            if t == "list_long":
+                vals_int: List[int] = []
+                ok = True
+                for it in items:
+                    c = _const_num(it)
+                    if c is None or c[0] != "int" or abs(c[1]) > (1 << 62):
+                        ok = False
+                        break
+                    vals_int.append(c[1])
+                if not ok:
+                    continue
+                if nm not in mutated and len(vals_int) <= 4096 and all(0 <= v <= 255 for v in vals_int):
+                    self._cur_static_lists[nm] = ("ro_u8", "unsigned char", [str(v) for v in vals_int])
+                    self._cur_ro_u8_lists.add(nm)
+                    self._cur_static_lens[nm] = len(vals_int)
+                elif len(vals_int) <= 64:
+                    self._cur_static_lists[nm] = ("stack", "long", [f"{v}L" for v in vals_int])
+                    self._cur_static_lens[nm] = len(vals_int)
+            else:
+                if len(items) > 64:
+                    continue
+                vals_flt: List[str] = []
+                ok = True
+                for it in items:
+                    c = _const_num(it)
+                    if c is None:
+                        ok = False
+                        break
+                    fv = float(c[1])
+                    if not math.isfinite(fv):
+                        ok = False
+                        break
+                    vals_flt.append(repr(fv))
+                if ok:
+                    self._cur_static_lists[nm] = ("stack", "double", vals_flt)
+                    self._cur_static_lens[nm] = len(vals_flt)
+
     def _emit_hoist_decls(self, scope: Dict[str, str], exclude: Set[str], indent: str) -> List[str]:
         out = []
+        static_lists = getattr(self, "_cur_static_lists", {})
         for name in sorted(scope.keys()):
             if name in exclude:
+                continue
+            if name in static_lists:
+                kind, elem_c, vals = static_lists[name]
+                init_str = ", ".join(vals)
+                if kind == "ro_u8":
+                    out.append(f"{indent}static const unsigned char {name}[{len(vals)}] = {{ {init_str} }};")
+                else:
+                    out.append(f"{indent}{elem_c} {name}[{len(vals)}] = {{ {init_str} }};")
                 continue
             t = scope[name]
             if t == "str":
@@ -628,11 +802,392 @@ class CCodeGen:
             return []
         return [n for n in sorted(scope) if scope[n] == "str" and n not in exclude]
 
+    _PURE_NUM_BUILTINS = frozenset({
+        "abs", "fabs", "sqrt", "sin", "cos", "tan", "atan2", "hypot",
+        "floor", "ceil", "round", "pow", "fmin", "fmax", "min", "max",
+        "clamp", "lerp", "smoothstep", "sign", "approach",
+        "acak", "acak_seed", "waktu_ms", "panjang", "len", "int_of",
+    })
+    _SAFE_TMP_NODES = frozenset({
+        "Assign", "IndexAssign", "If", "While", "Repeat",
+        "Break", "Continue", "Return", "ExprStmt", "Lunas",
+        "BinOp", "UnaryOp", "Index", "Var", "IntLit", "FloatLit",
+        "BoolLit", "Call", "Borrow", "Move",
+    })
+    _SAFE_TMP_SCALARS = frozenset({"long", "double", "list_long", "list_double"})
+    _I32_MAX = 0x7FFFFFFF
+
+    def _loop_needs_tmp(self, body: List[object], scope: Dict[str, str],
+                        awal: Optional[List[str]], ret_type: str) -> bool:
+        if awal or ret_type == "str":
+            return True
+        aliases = self._aliases
+        pure_fns = self._PURE_NUM_BUILTINS
+        safe_nodes = self._SAFE_TMP_NODES
+        safe_types = self._SAFE_TMP_SCALARS
+
+        def _needs(x) -> bool:
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return False
+            if isinstance(x, (list, tuple)):
+                return any(_needs(it) for it in x)
+            cls_name = type(x).__name__
+            if cls_name not in safe_nodes:
+                return True
+            if isinstance(x, A.Var):
+                nm = aliases.get(x.name, x.name)
+                return scope.get(nm, "unknown") not in safe_types
+            if isinstance(x, A.Assign):
+                nm = aliases.get(x.name, x.name)
+                if scope.get(nm, "unknown") not in safe_types:
+                    return True
+                return _needs(x.value)
+            if isinstance(x, A.Call):
+                if x.name not in pure_fns:
+                    return True
+                return any(_needs(a) for a in x.args)
+            if isinstance(x, (A.Borrow, A.Move)):
+                nm = aliases.get(x.target, x.target)
+                return scope.get(nm, "unknown") not in safe_types
+            if dataclasses.is_dataclass(x):
+                for f in dataclasses.fields(x):
+                    if _needs(getattr(x, f.name)):
+                        return True
+                return False
+            return True
+
+        return any(_needs(s) for s in body)
+
+    def _long_interval(self, expr, nonneg_long: Dict[str, Tuple[int, int]],
+                       scope: Dict[str, str], aliases: Dict[str, str]) -> Optional[Tuple[int, int]]:
+        lim = self._I32_MAX
+        if isinstance(expr, A.IntLit):
+            v = int(expr.value)
+            return (v, v) if 0 <= v <= lim else None
+        if isinstance(expr, A.Var):
+            nm = aliases.get(expr.name, expr.name)
+            if scope.get(nm) != "long":
+                return None
+            return nonneg_long.get(nm)
+        if isinstance(expr, A.BinOp):
+            if expr.op == "%" and isinstance(expr.right, A.IntLit):
+                k = int(expr.right.value)
+                if 1 <= k <= lim:
+                    return (0, k - 1)
+            a = self._long_interval(expr.left, nonneg_long, scope, aliases)
+            b = self._long_interval(expr.right, nonneg_long, scope, aliases)
+            if a is None or b is None:
+                return None
+            if expr.op == "+":
+                hi = a[1] + b[1]
+                return (a[0] + b[0], hi) if hi <= lim else None
+            if expr.op == "*":
+                hi = a[1] * b[1]
+                return (a[0] * b[0], hi) if hi <= lim else None
+            if expr.op == "-":
+                lo = a[0] - b[1]
+                return (lo, a[1] - b[0]) if lo >= 0 else None
+            if expr.op == "%" and b[0] >= 1:
+                return (0, b[1] - 1)
+        return None
+
+    def _is_nonneg_float(self, expr, nonneg_long: Dict[str, Tuple[int, int]],
+                         nonneg_float: Set[str], scope: Dict[str, str],
+                         aliases: Dict[str, str]) -> bool:
+        if isinstance(expr, (A.IntLit, A.FloatLit)):
+            return float(expr.value) >= 0.0
+        if isinstance(expr, A.Var):
+            nm = aliases.get(expr.name, expr.name)
+            return nm in nonneg_long or nm in nonneg_float
+        if isinstance(expr, A.Call):
+            return expr.name in ("fabs", "abs", "sqrt")
+        if isinstance(expr, A.BinOp):
+            if expr.op == "%" and isinstance(expr.right, (A.IntLit, A.FloatLit)):
+                if float(expr.right.value) > 0.0:
+                    return True
+            if expr.op in ("+", "*", "/"):
+                return (
+                    self._is_nonneg_float(expr.left, nonneg_long, nonneg_float, scope, aliases)
+                    and self._is_nonneg_float(expr.right, nonneg_long, nonneg_float, scope, aliases)
+                )
+        return False
+
+    def _is_strictly_pos(self, expr, scope: Dict[str, str]) -> bool:
+        if isinstance(expr, (A.IntLit, A.FloatLit)):
+            return float(expr.value) > 0.0
+        nl = getattr(self, "_nonneg_long", {})
+        nf = getattr(self, "_nonneg_float", set())
+        al = self._aliases
+        if isinstance(expr, A.BinOp):
+            if expr.op == "+":
+                return (
+                    (self._is_nonneg_float(expr.left, nl, nf, scope, al) and self._is_strictly_pos(expr.right, scope))
+                    or (self._is_strictly_pos(expr.left, scope) and self._is_nonneg_float(expr.right, nl, nf, scope, al))
+                )
+            if expr.op == "*":
+                return self._is_strictly_pos(expr.left, scope) and self._is_strictly_pos(expr.right, scope)
+        return False
+
+    def _analyze_nonneg(self, stmts: List[object], scope: Dict[str, str],
+                        params: Set[str]) -> Tuple[Dict[str, Tuple[int, int]], Set[str]]:
+        writes: Dict[str, List[Tuple[str, object]]] = {}
+        bad: Set[str] = set(params)
+        aliases: Dict[str, str] = {}
+
+        def _walk(x):
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return
+            if isinstance(x, (list, tuple)):
+                for it in x:
+                    _walk(it)
+                return
+            if isinstance(x, A.ForEach):
+                bad.add(x.var)
+                _walk(x.iterable)
+                _walk(x.body)
+                return
+            if isinstance(x, A.Borrow):
+                bad.add(x.target)
+                return
+            if isinstance(x, A.Move):
+                bad.add(x.target)
+                return
+            if isinstance(x, A.Assign):
+                if isinstance(x.value, A.Borrow):
+                    bad.add(x.name)
+                    bad.add(x.value.target)
+                    return
+                if isinstance(x.value, A.Move):
+                    bad.add(x.name)
+                    bad.add(x.value.target)
+                    return
+                if x.op == "=" or (x.op == "%=" and isinstance(x.value, A.IntLit)):
+                    writes.setdefault(x.name, []).append((x.op, x.value))
+                else:
+                    bad.add(x.name)
+                _walk(x.value)
+                return
+            if dataclasses.is_dataclass(x):
+                for f in dataclasses.fields(x):
+                    _walk(getattr(x, f.name))
+
+        _walk(stmts)
+        nonneg_long: Dict[str, Tuple[int, int]] = {}
+        nonneg_float: Set[str] = set()
+        lim = self._I32_MAX
+
+        for _ in range(6):
+            new_long: Dict[str, Tuple[int, int]] = {}
+            new_float: Set[str] = set()
+            for nm, wlist in writes.items():
+                if nm in bad or not wlist:
+                    continue
+                t = scope.get(nm)
+                if t == "long":
+                    lo, hi = 0, 0  # nilai awal hoist long = 0
+                    ok = True
+                    for op, val in wlist:
+                        if op == "%=" and isinstance(val, A.IntLit):
+                            k = int(val.value)
+                            iv = (0, k - 1) if 1 <= k <= lim else None
+                        elif op == "=":
+                            iv = self._long_interval(val, nonneg_long, scope, aliases)
+                        else:
+                            iv = None
+                        if iv is None:
+                            ok = False
+                            break
+                        lo = min(lo, iv[0])
+                        hi = max(hi, iv[1])
+                    if ok and 0 <= lo <= hi <= lim:
+                        new_long[nm] = (lo, hi)
+                elif t == "double":
+                    if all(
+                        op == "=" and self._is_nonneg_float(val, nonneg_long, nonneg_float, scope, aliases)
+                        for op, val in wlist
+                    ):
+                        new_float.add(nm)
+            if new_long == nonneg_long and new_float == nonneg_float:
+                break
+            nonneg_long = new_long
+            nonneg_float = new_float
+        return nonneg_long, nonneg_float
+
+    def _emit_imod(self, lhs_expr, lhs_c: str, rhs_expr, rhs_c: str, scope: Dict[str, str]) -> str:
+        if isinstance(rhs_expr, A.IntLit):
+            k = int(rhs_expr.value)
+            if 1 <= k <= self._I32_MAX:
+                if (k & (k - 1)) == 0:
+                    return f"((long)((unsigned long)({lhs_c}) & {k - 1}UL))"
+                if lhs_expr is not None:
+                    nl = getattr(self, "_nonneg_long", {})
+                    if self._long_interval(lhs_expr, nl, scope, self._aliases) is not None:
+                        return f"(((long)({lhs_c})) % {k}L)"
+        return f"niat_imod((long)({lhs_c}), {self._pembagi(rhs_expr, f'(long)({rhs_c})')})"
+
+    def _bc_index_key(self, expr, rename: Dict[str, str]) -> Optional[Tuple[str, object]]:
+        if isinstance(expr, A.IntLit):
+            return ("lit", int(expr.value))
+        if isinstance(expr, A.Var):
+            nm = self._aliases.get(expr.name, expr.name)
+            return ("var", rename.get(nm, nm))
+        return None
+
+    def _expr_safe_for_bc_cache(self, expr) -> bool:
+        safe_nodes = ("BinOp", "UnaryOp", "Index", "Var", "IntLit", "FloatLit", "BoolLit", "Call")
+        pure_fns = self._PURE_NUM_BUILTINS
+
+        def _ok(x) -> bool:
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return True
+            if isinstance(x, (list, tuple)):
+                return all(_ok(it) for it in x)
+            if type(x).__name__ not in safe_nodes:
+                return False
+            if isinstance(x, A.Call):
+                return x.name in pure_fns and all(_ok(a) for a in x.args)
+            if dataclasses.is_dataclass(x):
+                return all(_ok(getattr(x, f.name)) for f in dataclasses.fields(x))
+            return False
+
+        return _ok(expr)
+
+    def _expr_uses_bc_index(self, expr, arr_nm: str, ikey: Tuple[str, object],
+                            rename: Dict[str, str]) -> bool:
+        if expr is None or isinstance(expr, (int, float, bool, str)):
+            return False
+        if isinstance(expr, (list, tuple)):
+            return any(self._expr_uses_bc_index(it, arr_nm, ikey, rename) for it in expr)
+        if isinstance(expr, A.Index) and isinstance(expr.target, A.Var):
+            if self._aliases.get(expr.target.name, expr.target.name) == arr_nm:
+                if self._bc_index_key(expr.index, rename) == ikey:
+                    return True
+        if dataclasses.is_dataclass(expr):
+            return any(
+                self._expr_uses_bc_index(getattr(expr, f.name), arr_nm, ikey, rename)
+                for f in dataclasses.fields(expr)
+            )
+        return False
+
+    def _has_outer_break(self, stmts: List[object]) -> bool:
+        def _chk(x) -> bool:
+            if x is None or isinstance(x, (int, float, bool, str)):
+                return False
+            if isinstance(x, (list, tuple)):
+                return any(_chk(it) for it in x)
+            if isinstance(x, A.Break):
+                return True
+            if isinstance(x, (A.While, A.Repeat, A.ForEach, A.FuncDef)):
+                return False
+            if dataclasses.is_dataclass(x):
+                return any(_chk(getattr(x, f.name)) for f in dataclasses.fields(x))
+            return False
+
+        return _chk(stmts)
+
+    def _extract_switch(self, node: A.If, scope: Dict[str, str],
+                        promoted: Set[str], rename: Dict[str, str]):
+        branches = [(node.cond, node.body)] + list(node.elifs)
+        if len(branches) < 4:
+            return None
+
+        def _int_const(e) -> Optional[int]:
+            if isinstance(e, A.IntLit):
+                return int(e.value)
+            if isinstance(e, A.UnaryOp) and e.op == "-" and isinstance(e.operand, A.IntLit):
+                return -int(e.operand.value)
+            return None
+
+        target_anm = None
+        target_var_node = None
+        cases = []
+        seen = set()
+        for cond, body in branches:
+            if not (isinstance(cond, A.BinOp) and cond.op == "=="):
+                return None
+            if isinstance(cond.left, A.Var) and _int_const(cond.right) is not None:
+                vn, cv = cond.left, _int_const(cond.right)
+            elif isinstance(cond.right, A.Var) and _int_const(cond.left) is not None:
+                vn, cv = cond.right, _int_const(cond.left)
+            else:
+                return None
+            if cv < -(1 << 62) or cv > (1 << 62) or cv in seen:
+                return None
+            if self._expr_type(vn, scope, rename) != "long":
+                return None
+            anm = self._aliases.get(vn.name, vn.name)
+            if target_anm is None:
+                target_anm = anm
+                target_var_node = vn
+            elif target_anm != anm:
+                return None
+            if self._has_outer_break(body):
+                return None
+            seen.add(cv)
+            cases.append((cv, body))
+
+        if node.else_body and self._has_outer_break(node.else_body):
+            return None
+        var_c = self._emit_expr(target_var_node, scope, promoted, rename)
+        return (var_c, cases, node.else_body)
+
+    def _extract_while_index_cse(self, node: A.While, scope: Dict[str, str],
+                                 rename: Dict[str, str]):
+        if not (self.safe and node.body):
+            return None
+        cond = node.cond
+        if not (isinstance(cond, A.BinOp) and cond.op in ("!=", "==", "<", "<=", ">", ">=")):
+            return None
+        if isinstance(cond.left, A.Index):
+            idx_node, other_side, side_is_left = cond.left, cond.right, True
+        elif isinstance(cond.right, A.Index):
+            idx_node, other_side, side_is_left = cond.right, cond.left, False
+        else:
+            return None
+        if not (isinstance(idx_node.target, A.Var) and isinstance(idx_node.index, A.Var)):
+            return None
+        anm = self._aliases.get(idx_node.target.name, idx_node.target.name)
+        if anm in rename:
+            return None
+        tt = self._expr_type(idx_node.target, scope, rename)
+        if tt not in ("list_long", "list_double"):
+            return None
+        inm = self._aliases.get(idx_node.index.name, idx_node.index.name)
+        if isinstance(other_side, (A.IntLit, A.FloatLit)):
+            pass
+        elif (isinstance(other_side, A.UnaryOp) and other_side.op == "-"
+              and isinstance(other_side.operand, (A.IntLit, A.FloatLit))):
+            pass
+        elif (isinstance(other_side, A.Var)
+              and self._expr_type(other_side, scope, rename) in ("long", "double")
+              and self._aliases.get(other_side.name, other_side.name) not in (anm, inm)):
+            pass
+        else:
+            return None
+
+        first = node.body[0]
+        if not (isinstance(first, A.Assign) and first.op == "=" and isinstance(first.value, A.Index)):
+            return None
+        if not (isinstance(first.value.target, A.Var) and isinstance(first.value.index, A.Var)):
+            return None
+        if self._aliases.get(first.value.target.name, first.value.target.name) != anm:
+            return None
+        if self._aliases.get(first.value.index.name, first.value.index.name) != inm:
+            return None
+        dst = first.name
+        if dst in self._aliases or dst in rename or dst in (anm, inm):
+            return None
+        want_t = "long" if tt == "list_long" else "double"
+        if scope.get(dst) != want_t:
+            return None
+        return (anm, idx_node, other_side, side_is_left, cond.op, dst, want_t, node.body[1:])
+
     def _emit_loop(self, header: str, body: List[object], out: List[str], scope, promoted, rename,
-                   indent: str, ret_type: str, awal: Optional[List[str]] = None):
-        """Loop dengan pelepasan temporary string di awal setiap putaran."""
+                   indent: str, ret_type: str, awal: Optional[List[str]] = None,
+                   awal_needs_tmp: bool = True):
+        """Loop dengan pelepasan temporary string di awal setiap putaran (dielisi bila murni numerik)."""
         mark = None
-        if not self.wasm:
+        if not self.wasm and self._loop_needs_tmp(body, scope, awal if awal_needs_tmp else None, ret_type):
             mark = self.next_id("tm")
             out.append(f"{indent}size_t {mark} = niat_tmp_mark();")
         out.append(f"{indent}{header} {{")
@@ -654,9 +1209,11 @@ class CCodeGen:
             return scope.get(nm, "unknown")
         return _infer_expr_type(expr, scope, self.info.funcs)
 
-    def _pembagi(self, expr, kode: str) -> str:
+    def _pembagi(self, expr, kode: str, scope: Optional[Dict[str, str]] = None) -> str:
         """Bungkus pembagi agar bagi nol jadi error saat jalan (native saja)."""
         if self.wasm or (isinstance(expr, (A.IntLit, A.FloatLit)) and float(expr.value) != 0.0):
+            return kode
+        if scope is not None and self._is_strictly_pos(expr, scope):
             return kode
         fn = "niat_nzd" if "double" in kode or isinstance(expr, A.FloatLit) else "niat_nz"
         return f"{fn}({kode})"
@@ -826,11 +1383,11 @@ class CCodeGen:
             if expr.op == "*" and (isinstance(expr.left, A.StringLit) or isinstance(expr.right, A.StringLit)):
                 raise SemanticError("Teks belum bisa dikali di hasil build.", expr.line, expr.col, code="E0015")
             if expr.op == "/":
-                return f"((double)({le}) / {self._pembagi(expr.right, f'(double)({re_})')})"
+                return f"((double)({le}) / {self._pembagi(expr.right, f'(double)({re_})', scope)})"
             if expr.op == "%":
                 if lt in ("double", "str") or rt in ("double", "str"):
                     return f"niat_fmod((double)({le}), {self._pembagi(expr.right, f'(double)({re_})')})"
-                return f"niat_imod((long)({le}), {self._pembagi(expr.right, f'(long)({re_})')})"
+                return self._emit_imod(expr.left, le, expr.right, re_, scope)
             return f"(({le}) {expr.op} ({re_}))"
         if isinstance(expr, A.Index):
             tt = self._expr_type(expr.target, scope, rename)
@@ -843,11 +1400,21 @@ class CCodeGen:
                     return f"niat_dict_get_int_str({dp}, (long)({ie}))"
                 ke = self._emit_to_str(expr.index, scope, promoted, rename)
                 return f"niat_dict_get_str({dp}, {ke})"
-            if self.safe and tt in ("list_double", "list_long", "list_str") and isinstance(expr.target, A.Var) and self._aliases.get(expr.target.name, expr.target.name) not in rename:
+            anm_idx = self._aliases.get(expr.target.name, expr.target.name) if isinstance(expr.target, A.Var) else None
+            is_ro_u8 = anm_idx is not None and anm_idx in getattr(self, "_cur_ro_u8_lists", ())
+            if self.safe and tt in ("list_double", "list_long", "list_str") and anm_idx is not None and anm_idx not in rename:
                 ln = getattr(expr, "line", 0)
-                anm = self._aliases.get(expr.target.name, expr.target.name)
-                return f"{te}[niat_bounds_check((long)({ie}), {self._list_len(anm)}, {ln})]"
-            return f"{te}[(long)({ie})]"
+                bc_cache = getattr(self, "_bc_cache", None)
+                res_idx = None
+                if bc_cache:
+                    ikey = self._bc_index_key(expr.index, rename)
+                    if ikey is not None and (anm_idx, ikey) in bc_cache:
+                        res_idx = f"{te}[{bc_cache[(anm_idx, ikey)]}]"
+                if res_idx is None:
+                    res_idx = f"{te}[niat_bounds_check((long)({ie}), {self._list_len(anm_idx)}, {ln})]"
+            else:
+                res_idx = f"{te}[(long)({ie})]"
+            return f"((long){res_idx})" if is_ro_u8 else res_idx
         if isinstance(expr, A.Call):
             nm = expr.name
             a = expr.args
@@ -1218,6 +1785,8 @@ class CCodeGen:
                 lhs = rename.get(name, name)
                 t = "long" if name in rename else scope.get(name, "long")
                 if isinstance(node.value, A.ListLit) and node.op == "=":
+                    if name in getattr(self, "_cur_static_lists", {}):
+                        continue
                     elem_c = {"list_str": "char*", "list_long": "long"}.get(t, "double")
                     out.append(f"{indent}{{ {elem_c}* _nl = NULL; long _nl_len = 0; long _nl_cap = 0;")
                     for it in node.value.items:
@@ -1299,7 +1868,7 @@ class CCodeGen:
                     if t in ("double", "str") or vt in ("double", "str"):
                         out.append(f"{indent}{lhs} = niat_fmod((double)({lhs}), {self._pembagi(node.value, f'(double)({ve})')});")
                     else:
-                        out.append(f"{indent}{lhs} = niat_imod((long)({lhs}), {self._pembagi(node.value, f'(long)({ve})')});")
+                        out.append(f"{indent}{lhs} = {self._emit_imod(A.Var(name=name, line=0, col=0), lhs, node.value, ve, scope)};")
                 elif (
                     node.op == "="
                     and isinstance(node.value, A.Var)
@@ -1367,6 +1936,46 @@ class CCodeGen:
                     if self.safe and tt in ("list_double", "list_long", "list_str") and isinstance(node.target, A.Var) and self._aliases.get(node.target.name, node.target.name) not in rename:
                         ln = getattr(node, "line", 0)
                         anm = self._aliases.get(node.target.name, node.target.name)
+                        ikey = self._bc_index_key(node.index, rename)
+                        use_bi = (
+                            (node.op == "%=" and ikey is not None)
+                            or (
+                                node.op == "="
+                                and tt in ("list_double", "list_long")
+                                and ikey is not None
+                                and self._expr_safe_for_bc_cache(node.value)
+                                and self._expr_uses_bc_index(node.value, anm, ikey, rename)
+                            )
+                        )
+                        if use_bi:
+                            bi = self.next_id("bi")
+                            slot = f"{te}[{bi}]"
+                            if node.op == "=":
+                                cache = getattr(self, "_bc_cache", None)
+                                if cache is None:
+                                    cache = {}
+                                    self._bc_cache = cache
+                                had = (anm, ikey) in cache
+                                old_bi = cache.get((anm, ikey))
+                                cache[(anm, ikey)] = bi
+                                try:
+                                    ve_cached = self._emit_expr(node.value, scope, promoted, rename)
+                                finally:
+                                    if had:
+                                        cache[(anm, ikey)] = old_bi
+                                    else:
+                                        cache.pop((anm, ikey), None)
+                                out.append(f"{indent}{{ long {bi} = niat_bounds_check((long)({ie}), {self._list_len(anm)}, {ln});")
+                                out.append(f"{indent}    {slot} = {ve_cached}; }}")
+                                continue
+                            out.append(f"{indent}{{ long {bi} = niat_bounds_check((long)({ie}), {self._list_len(anm)}, {ln});")
+                            vt = self._expr_type(node.value, scope, rename)
+                            if tt == "list_double" or vt in ("double", "str"):
+                                ve_n = f"niat_str_to_double({ve})" if vt == "str" else ve
+                                out.append(f"{indent}    {slot} = niat_fmod((double)({slot}), (double)({ve_n})); }}")
+                            else:
+                                out.append(f"{indent}    {slot} = {self._emit_imod(None, slot, node.value, ve, scope)}; }}")
+                            continue
                         slot = f"{te}[niat_bounds_check((long)({ie}), {self._list_len(anm)}, {ln})]"
                     else:
                         slot = f"{te}[(long)({ie})]"
@@ -1379,7 +1988,7 @@ class CCodeGen:
                             ve_n = f"niat_str_to_double({ve})" if vt == "str" else ve
                             out.append(f"{indent}{slot} = niat_fmod((double)({slot}), (double)({ve_n}));")
                         else:
-                            out.append(f"{indent}{slot} = niat_imod((long)({slot}), (long)({ve}));")
+                            out.append(f"{indent}{slot} = {self._emit_imod(None, slot, node.value, ve, scope)};")
                     else:
                         out.append(f"{indent}{slot} {node.op} {ve};")
 
@@ -1516,15 +2125,31 @@ class CCodeGen:
                         out.append(f"{indent}    return _niat_ret; }}")
 
             elif isinstance(node, A.If):
-                out.append(f"{indent}if ({self._emit_expr(node.cond, scope, promoted, rename)}) {{")
-                self._emit_block(node.body, out, scope, promoted, rename, indent + "    ", ret_type)
-                for ec, eb in node.elifs:
-                    out.append(f"{indent}}} else if ({self._emit_expr(ec, scope, promoted, rename)}) {{")
-                    self._emit_block(eb, out, scope, promoted, rename, indent + "    ", ret_type)
-                if node.else_body:
-                    out.append(f"{indent}}} else {{")
-                    self._emit_block(node.else_body, out, scope, promoted, rename, indent + "    ", ret_type)
-                out.append(f"{indent}}}")
+                sw = self._extract_switch(node, scope, promoted, rename)
+                if sw is not None:
+                    var_c, cases, else_body = sw
+                    out.append(f"{indent}switch ({var_c}) {{")
+                    for cv, cbody in cases:
+                        out.append(f"{indent}    case {cv}L: {{")
+                        self._emit_block(cbody, out, scope, promoted, rename, indent + "        ", ret_type)
+                        out.append(f"{indent}        break;")
+                        out.append(f"{indent}    }}")
+                    if else_body:
+                        out.append(f"{indent}    default: {{")
+                        self._emit_block(else_body, out, scope, promoted, rename, indent + "        ", ret_type)
+                        out.append(f"{indent}        break;")
+                        out.append(f"{indent}    }}")
+                    out.append(f"{indent}}}")
+                else:
+                    out.append(f"{indent}if ({self._emit_expr(node.cond, scope, promoted, rename)}) {{")
+                    self._emit_block(node.body, out, scope, promoted, rename, indent + "    ", ret_type)
+                    for ec, eb in node.elifs:
+                        out.append(f"{indent}}} else if ({self._emit_expr(ec, scope, promoted, rename)}) {{")
+                        self._emit_block(eb, out, scope, promoted, rename, indent + "    ", ret_type)
+                    if node.else_body:
+                        out.append(f"{indent}}} else {{")
+                        self._emit_block(node.else_body, out, scope, promoted, rename, indent + "    ", ret_type)
+                    out.append(f"{indent}}}")
 
             elif isinstance(node, A.While):
                 inv_vars, fast_accs = self._detect_fast_loop(node, scope, promoted, rename)
@@ -1554,8 +2179,27 @@ class CCodeGen:
                     self._cur_loop_try_depth.pop()
                     out.append(f"{indent}}}")
                 else:
+                    wcse = self._extract_while_index_cse(node, scope, rename)
                     self._cur_loop_try_depth.append(len(self._cur_try_saves))
-                    self._emit_loop(f"while ({cond_c})", node.body, out, scope, promoted, rename, indent, ret_type)
+                    if wcse is not None:
+                        anm, idx_node, other_side, side_is_left, cmp_op, dst, elem_c, rest_body = wcse
+                        bi = self.next_id("bi")
+                        el = self.next_id("el")
+                        te = self._emit_expr(idx_node.target, scope, promoted, rename)
+                        ie = self._emit_expr(idx_node.index, scope, promoted, rename)
+                        oe = self._emit_expr(other_side, scope, promoted, rename)
+                        ln = getattr(idx_node, "line", 0)
+                        cmp_expr = f"(({el}) {cmp_op} ({oe}))" if side_is_left else f"(({oe}) {cmp_op} ({el}))"
+                        awal_lines = [
+                            f"{indent}    long {bi} = niat_bounds_check((long)({ie}), {self._list_len(anm)}, {ln});",
+                            f"{indent}    {elem_c} {el} = {te}[{bi}];",
+                            f"{indent}    if (!({cmp_expr})) break;",
+                            f"{indent}    {dst} = {el};",
+                        ]
+                        self._emit_loop("for (;;)", rest_body, out, scope, promoted, rename, indent, ret_type,
+                                        awal=awal_lines, awal_needs_tmp=False)
+                    else:
+                        self._emit_loop(f"while ({cond_c})", node.body, out, scope, promoted, rename, indent, ret_type)
                     self._cur_loop_try_depth.pop()
 
             elif isinstance(node, A.Repeat):
@@ -1753,13 +2397,29 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
     return code
 
 
-_PROTO_BATAS = 'static long niat_bounds_check(long idx, long len, int line);'
+_PROTO_BATAS = (
+    '#if defined(__GNUC__) || defined(__clang__)\n'
+    '__attribute__((cold, noinline, noreturn))\n'
+    '#endif\n'
+    'static void niat_bounds_fail(long idx, long len, int line);\n'
+    'static inline long niat_bounds_check(long idx, long len, int line);'
+)
 
-_BATAS_C = r'''static long niat_bounds_check(long idx, long len, int line) {
+_BATAS_C = r'''#if defined(__GNUC__) || defined(__clang__)
+__attribute__((cold, noinline, noreturn))
+#endif
+static void niat_bounds_fail(long idx, long len, int line) {
+    if (_niat_in_try) niat_throw();
+    fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\\n", line, idx, len);
+    exit(1);
+}
+static inline long niat_bounds_check(long idx, long len, int line) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_expect((unsigned long)idx >= (unsigned long)len, 0)) {
+#else
     if (idx < 0 || idx >= len) {
-        if (_niat_in_try) niat_throw();
-        fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\\n", line, idx, len);
-        exit(1);
+#endif
+        niat_bounds_fail(idx, len, line);
     }
     return idx;
 }
