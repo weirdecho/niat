@@ -2553,7 +2553,7 @@ if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--win":
         raw_args = sys.argv[2:]
         keep_c = False
-        safe = False
+        safe = True
         out_path = ""
         files = []
         i = 0
@@ -2564,6 +2564,9 @@ if __name__ == "__main__":
                 i += 1
             elif a == "--safe":
                 safe = True
+                i += 1
+            elif a == "--unsafe":
+                safe = False
                 i += 1
             elif a in ("-o", "--output"):
                 if i + 1 >= len(raw_args):
@@ -2578,7 +2581,7 @@ if __name__ == "__main__":
                 files.append(a)
                 i += 1
         if not files:
-            print("Pemakaian: niat --win <file.nt> [--keep-c] [--safe] [-o out.exe]")
+            print("Pemakaian: niat --win <file.nt> [--keep-c] [--unsafe] [-o out.exe]")
             sys.exit(1)
         niat_dir = os.path.dirname(os.path.abspath(__file__))
         if niat_dir not in sys.path:
@@ -2590,7 +2593,7 @@ if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--build":
         raw_args = sys.argv[2:]
         keep_c = False
-        safe = False
+        safe = True
         win = False
         use_legacy = False
         out_path = ""
@@ -2603,6 +2606,9 @@ if __name__ == "__main__":
                 i += 1
             elif a == "--safe":
                 safe = True
+                i += 1
+            elif a == "--unsafe":
+                safe = False
                 i += 1
             elif a == "--win":
                 win = True

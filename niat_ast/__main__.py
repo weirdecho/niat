@@ -284,6 +284,7 @@ def main():
     wasm = False
     win = False
     safe = False
+    unsafe = False
     html = False
     serve = False
     port = 8080
@@ -308,6 +309,9 @@ def main():
             i += 1
         elif a == "--safe":
             safe = True
+            i += 1
+        elif a == "--unsafe":
+            unsafe = True
             i += 1
         elif a == "--html":
             html = True
@@ -341,6 +345,8 @@ def main():
     if not build or not files:
         print("Pemakaian: python3 -m niat_ast --build <file.nt> [--keep-c] [--win|--wasm] [-o <output>]")
         sys.exit(1)
+    if not wasm:
+        safe = not unsafe
     build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port, win=win)
 
 
