@@ -280,7 +280,7 @@ class CCodeGen:
         else:
             runtime = load_c_runtime()
             runtime = runtime + '\n' + Path(__file__).with_name('http_runtime.c').read_text(encoding='utf-8')
-            runtime = runtime + '\n#include <math.h>\n#include <time.h>\n\nstatic double niat_waktu_ms(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;\n}\nstatic unsigned long long _niat_rng_state = 88172645463325252ULL;\nstatic long niat_acak_seed(long s) {\n    unsigned long long v = (unsigned long long)s;\n    _niat_rng_state = (v == 0ULL) ? 88172645463325252ULL : v;\n    return 0L;\n}\nstatic double niat_acak(void) {\n    unsigned long long x = _niat_rng_state;\n    x ^= x << 13;\n    x ^= x >> 7;\n    x ^= x << 17;\n    _niat_rng_state = x;\n    return (double)(x >> 11) * (1.0 / 9007199254740992.0);\n}\nstatic double niat_clamp(double v, double lo, double hi) {\n    return v < lo ? lo : (v > hi ? hi : v);\n}\nstatic double niat_lerp(double a, double b, double t) {\n    return a + (b - a) * t;\n}\nstatic double niat_smoothstep(double e0, double e1, double x) {\n    if (e1 == e0) return x < e0 ? 0.0 : 1.0;\n    double t = niat_clamp((x - e0) / (e1 - e0), 0.0, 1.0);\n    return t * t * (3.0 - 2.0 * t);\n}\n'
+            runtime = runtime + '\n#ifdef _WIN32\n#define WIN32_LEAN_AND_MEAN\n#include <windows.h>\n#endif\n#include <math.h>\n#include <time.h>\n\nstatic double niat_waktu_ms(void) {\n#ifdef _WIN32\n    static LARGE_INTEGER freq = {0};\n    LARGE_INTEGER now;\n    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);\n    QueryPerformanceCounter(&now);\n    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;\n#else\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;\n#endif\n}\nstatic unsigned long long _niat_rng_state = 88172645463325252ULL;\nstatic long niat_acak_seed(long s) {\n    unsigned long long v = (unsigned long long)s;\n    _niat_rng_state = (v == 0ULL) ? 88172645463325252ULL : v;\n    return 0L;\n}\nstatic double niat_acak(void) {\n    unsigned long long x = _niat_rng_state;\n    x ^= x << 13;\n    x ^= x >> 7;\n    x ^= x << 17;\n    _niat_rng_state = x;\n    return (double)(x >> 11) * (1.0 / 9007199254740992.0);\n}\nstatic double niat_clamp(double v, double lo, double hi) {\n    return v < lo ? lo : (v > hi ? hi : v);\n}\nstatic double niat_lerp(double a, double b, double t) {\n    return a + (b - a) * t;\n}\nstatic double niat_smoothstep(double e0, double e1, double x) {\n    if (e1 == e0) return x < e0 ? 0.0 : 1.0;\n    double t = niat_clamp((x - e0) / (e1 - e0), 0.0, 1.0);\n    return t * t * (3.0 - 2.0 * t);\n}\n'
         if self.wasm:
             runtime = runtime + (
                 '\nstatic inline long niat_wasm_ptr_len(const void* ptr, unsigned int elem_size) { if (!ptr || elem_size == 0u) return 0L; const NiatBlock* blk = ((const NiatBlock*)ptr) - 1; return (long)(blk->size / elem_size); }\n'
@@ -483,6 +483,9 @@ class CCodeGen:
         self._aliases = {}
         self._pure_borrows = self.info.global_pure_borrows
         main_lines: List[str] = [
+            "#ifdef _WIN32",
+            "    SetConsoleOutputCP(CP_UTF8);",
+            "#endif",
             "    _niat_argc = argc;",
             "    _niat_argv = argv;",
         ]
