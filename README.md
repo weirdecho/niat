@@ -1,4 +1,4 @@
-# Niat Language (.nt) v1.5.3
+# Niat Language (.nt) v1.6.0
 
 [![Niat CI](https://github.com/weirdechomedia-maker/niat/actions/workflows/ci.yml/badge.svg)](https://github.com/weirdechomedia-maker/niat/actions/workflows/ci.yml)
 
@@ -7,11 +7,17 @@
 - **Demo Game WASM (NIAT ASTRO):** [https://weirdechomedia-maker.github.io/niat/astro.html](https://weirdechomedia-maker.github.io/niat/astro.html) *(0-import freestanding WASM, ~33 KB)*
 - **Demo Visual Race (NIAT vs JS):** [https://weirdechomedia-maker.github.io/niat/race.html](https://weirdechomedia-maker.github.io/niat/race.html) *(N-Body WASM 5.3 KB, 0-import, Fair JIT Benchmark)*
 
-**Niat** adalah bahasa pemrograman ringan **Bilingual (Bahasa Indonesia & English)** dengan *interpreter* Python, *transpiler/compiler* native via **C (`gcc -O3 -march=native -flto -s`)** (~**66 KB**), serta *compiler* **WebAssembly freestanding (`--wasm`)** tanpa `libc`/POSIX (0 import).
+**Niat** adalah bahasa pemrograman ringan **Bilingual (Bahasa Indonesia & English)** dengan *interpreter* Python, *transpiler/compiler* native via **C (`gcc -O3 -march=native -flto -s`)** (~**66 KB** di Linux), target **Windows `.exe` (`--win` / MinGW-w64, ~20 KB native / ~62 KB cross-compile)**, serta *compiler* **WebAssembly freestanding (`--wasm`)** tanpa `libc`/POSIX (0 import).
 
 Sejak **v1.3.0**, engine **2-pass AST (`niat_ast`)** menjadi *default* untuk `--build`, sementara engine regex **v1.2.4** tetap tersedia sebagai fallback lewat `--legacy`. Pada **v1.3.1**, format cetak bilangan pecahan (*float*) di runtime C dan *codegen* AST disamakan dengan gaya Python (`%.15g` + `.0`).
 
 ---
+
+## Yang Baru di v1.6.0
+- **Target Windows (`niatWin` Level 1 & Level 2):** Flag `--win` (cross-compile via `x86_64-w64-mingw32-gcc` tanpa `-march=native`/`-flto`, output `.exe`) dan build native Windows (`--build`) dengan `SetConsoleOutputCP(CP_UTF8)` dan `QueryPerformanceCounter()`. Runtime HTTP `niat_ast/http_runtime.c` kini lintas platform memakai **Winsock2 (`WSAPoll()`)**, pemetaan slot `SOCKET` 64-bit aman LLP64, dan linkage `-lws2_32` (`KERNEL32.dll`, `msvcrt.dll`/UCRT, `WS2_32.dll` — tanpa ketergantungan DLL runtime MinGW).
+- **HTTP Keep-Alive, Pool String & `niat_throw()` Bebas UB:** Server HTTP non-blocking (`poll()` / `WSAPoll()`) dengan *keep-alive* dan *pipelining*, pool kepemilikan string (RSS datar pada `web_hello.nt`), serta `niat_throw()` yang membebaskan string milik dan RAII (`list`/`dict`/snapshot) **sebelum** `longjmp` dan memulihkan state `coba` pada `kembali`/`berhenti`/`lanjut`.
+- **Paritas Bahasa & Hardening:** Dukungan augmented assignment `%=` (termasuk berindeks), helper `niat_imod` portabel (floored modulo selaras Python), snapshot list pada `untuk setiap` saat dimutasi, `niat_str_len` UTF-8 di native & `--wasm`, penghindaran benturan namespace `_niat_r*` pada loop `untuk`, koersi argumen skalar pada concat string, pengenalan `A.Borrow`/`A.Move` di `_menulis`, serta penolakan eksplisit `--build --legacy --win`.
+- **CI Lintas Platform & Rilis:** Tambahan job `win-cross` (`ubuntu-latest`) dan `windows-smoke` (`windows-latest`, uji live HTTP `keep-alive`, `pipelining`, `HEAD`, `404`, dan `Connection: close`). Banner CLI dinaikkan ke `v1.6.0` / `[Niat v1.6-AST]` (fallback `--legacy` tetap `v1.2.4`). Suite CI terverifikasi: **`141 passed`** di Linux (ASan+UBSan ON, `WASM 9/9`, `Batch 2 7/7`, `v1.5.2 10/10`) dan **`10 passed`** (`test_win_cli.py`) di Windows.
 
 ## Yang Baru di v1.5.3
 - **WASM Parameter Reassignment (`_wloc_{p}`):** Mendukung reassignment literal (`a = [7, 8]`) dan *deep copy* (`a = b`) pada parameter list (`list_double` / `list_long`) di mode `--wasm` (normal maupun `--safe`) tanpa error `a_len`/`a_cap` undeclared.
@@ -95,7 +101,7 @@ Pengujian `examples/bench.nt` (hasil akhir `125000012500000.0`):
 - **Engine AST (Default):** `niat_ast/`
 - **Skrip Instalasi:** `install.sh` (`./install.sh`)
 - **CLI Global:** `/usr/local/bin/niat`
-- **Test Suite (CI 7 suite / 112+ test):** `test_parity.py`, `test_wasm.py`, `test_diagnostics.py`, `test_runtime.py`, `test_safety.py`, `test_hutang.py`, `test_v152.py` (di `tests/`)
+- **Test Suite (CI Linux `141 passed` + Windows `10 passed`):** `pytest tests` mencakup `test_parity.py`, `test_wasm.py`, `test_diagnostics.py`, `test_runtime.py`, `test_safety.py`, `test_hutang.py`, `test_batch2.py`, `test_v152.py`, `test_str_memori.py`, `test_http_keepalive.py`, `test_rentang.py`, `test_teks.py`, `test_wasm_cli_fixes.py`, dan `test_win_cli.py`
 - **Contoh Program:** `examples/`
 - **Ekstensi VS Code:** `vscode-niat/`
 
@@ -119,13 +125,18 @@ python3 niat.py --build program.nt -o /tmp/program --safe
 python3 niat.py --build examples/bench.nt --legacy
 python3 niat.py --build examples/bench.nt --legacy --keep-c
 
-# 4. Build WebAssembly freestanding (0 import)
+# 4. Build Windows .exe (cross-compile via x86_64-w64-mingw32-gcc, atau --build langsung di Windows)
+python3 niat.py --win program.nt -o program.exe
+python3 niat.py --win server_http.nt -o server_http.exe   # otomatis menautkan -lws2_32 (Winsock2 WSAPoll)
+
+# 5. Build WebAssembly freestanding (0 import)
 python3 niat.py --wasm program.nt                         # output default: program.wasm + daftar Exports
 python3 niat.py --wasm program.nt -o program.wasm --safe
 python3 niat.py --wasm program.nt --html                  # generate program.wasm + host program.html
 python3 niat.py --wasm program.nt --serve 8080            # compile + jalankan dev server WASM lokal
 
-# 5. Jalankan seluruh suite pengujian (112+ test)
+# 6. Jalankan seluruh suite pengujian (Linux CI: 141 passed, Windows CI: 10 passed)
+python3 -m pytest -q -rs tests
 python3 tests/test_parity.py
 python3 tests/test_wasm.py
 python3 tests/test_diagnostics.py
@@ -266,7 +277,7 @@ tampil cadangan[0]
 
 - Ukuran maksimum satu request HTTP (header + body) dibatasi `8192` byte (`NIAT_REQMAX` di `niat_ast/http_runtime.c`).
 - `Transfer-Encoding: chunked` belum didukung.
-- Server HTTP berjalan *single-thread* berbasis `poll()`.
+- Server HTTP berjalan *single-thread* berbasis `poll()` (Linux/POSIX) / `WSAPoll()` (Windows).
 - Memanggil `http_accept` saat koneksi sebelumnya (`niat_current`) belum dibalas akan menutup koneksi sebelumnya secara otomatis agar tidak bocor atau menggantung.
 
 ---
