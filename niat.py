@@ -2477,10 +2477,48 @@ if __name__ == "__main__":
         build_ast(files[0], keep_c=keep_c, output=out_path, wasm=True, safe=safe, html=gen_html, serve=serve, port=port)
         sys.exit(0)
 
+    if len(sys.argv) >= 2 and sys.argv[1] == "--win":
+        raw_args = sys.argv[2:]
+        keep_c = False
+        safe = False
+        out_path = ""
+        files = []
+        i = 0
+        while i < len(raw_args):
+            a = raw_args[i]
+            if a == "--keep-c":
+                keep_c = True
+                i += 1
+            elif a == "--safe":
+                safe = True
+                i += 1
+            elif a in ("-o", "--output"):
+                if i + 1 >= len(raw_args):
+                    print("[Niat Error] Flag -o membutuhkan path output.")
+                    sys.exit(1)
+                out_path = raw_args[i + 1]
+                i += 2
+            elif a.startswith("-"):
+                print(f"[Niat Error] Flag tidak dikenal: {a}")
+                sys.exit(1)
+            else:
+                files.append(a)
+                i += 1
+        if not files:
+            print("Pemakaian: niat --win <file.nt> [--keep-c] [--safe] [-o out.exe]")
+            sys.exit(1)
+        niat_dir = os.path.dirname(os.path.abspath(__file__))
+        if niat_dir not in sys.path:
+            sys.path.insert(0, niat_dir)
+        from niat_ast.__main__ import build_ast
+        build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe, win=True)
+        sys.exit(0)
+
     if len(sys.argv) >= 2 and sys.argv[1] == "--build":
         raw_args = sys.argv[2:]
         keep_c = False
         safe = False
+        win = False
         use_legacy = False
         out_path = ""
         files = []
@@ -2492,6 +2530,9 @@ if __name__ == "__main__":
                 i += 1
             elif a == "--safe":
                 safe = True
+                i += 1
+            elif a == "--win":
+                win = True
                 i += 1
             elif a == "--legacy":
                 use_legacy = True
@@ -2524,7 +2565,7 @@ if __name__ == "__main__":
             if niat_dir not in sys.path:
                 sys.path.insert(0, niat_dir)
             from niat_ast.__main__ import build_ast
-            build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe)
+            build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe, win=win)
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-v", "--version", "version"):
         print("Niat Language v1.5.0")
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help", "help"):
@@ -2532,6 +2573,7 @@ if __name__ == "__main__":
         print("  niat                                             (mode interaktif / REPL)")
         print("  niat <file.nt>                                   (jalankan langsung)")
         print("  niat --build <file.nt> [--keep-c] [-o out]       (compile native via AST + C)")
+        print("  niat --win <file.nt> [--keep-c] [-o out.exe]     (cross-compile Windows x64)")
         print("  niat --wasm <file.nt> [--html] [--serve [port]]  (compile & preview WASM 0-import)")
         print("  niat --build <file.nt> --legacy [--keep-c]       (fallback: engine regex v1.2.4)")
         print("  niat --version | -v | version                    (tampilkan versi)")
@@ -2540,7 +2582,7 @@ if __name__ == "__main__":
         if sys.argv[1].startswith("-"):
             print(f"[Niat Error] Flag tidak dikenal: {sys.argv[1]}")
             sys.exit(1)
-        for bad_flag in ("--wasm", "--build"):
+        for bad_flag in ("--wasm", "--build", "--win"):
             if bad_flag in sys.argv[2:]:
                 print(f"[Niat Error] Flag '{bad_flag}' harus diletakkan sebelum nama file: niat {bad_flag} {sys.argv[1]}")
                 sys.exit(1)
