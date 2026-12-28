@@ -216,7 +216,7 @@ def _infer_expr_type(expr, scope: Dict[str, str], funcs: Dict[str, FuncSig]) -> 
             return "long"
         return _infer_expr_type(expr.operand, scope, funcs)
     if isinstance(expr, A.BinOp):
-        if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or"):
+        if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or", "&", "|", "^", "<<", ">>"):
             return "long"
         if expr.op == "/":
             return "double"
