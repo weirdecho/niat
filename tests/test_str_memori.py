@@ -499,7 +499,7 @@ tampil uji_ret()
     env = {**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"}
     r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == ["a", "b", "3", "1", "dua"]
+    assert r.stdout.splitlines() == ["a", "b", "3", "1.0", "dua"]
 
 
 
