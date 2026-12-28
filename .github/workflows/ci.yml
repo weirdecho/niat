@@ -158,7 +158,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Unit tests niatWin Level 1
+      - name: Unit tests niatWin (Level 1 & 2)
         env:
           NIAT_LIGHT_TESTS: '1'
         run: |
@@ -215,7 +215,7 @@ jobs:
               echo "::warning::smoke_win.exe (native --build) bergantung pada runtime DLL MinGW"
             fi
           fi
-          echo "=== Native HTTP Winsock2 smoke test (WSAPoll + keep-alive) ==="
+          echo "=== Native HTTP Winsock2 smoke test (WSAPoll, keep-alive, pipelining, HEAD, 404) ==="
           python - << 'PYEOF'
           import socket, subprocess, time
           from pathlib import Path
@@ -231,14 +231,18 @@ jobs:
               "    jika p == \"/api\"\n"
               "        http_status(cli, 200, \"text/plain\", \"api_ok\")\n"
               "    lain\n"
-              "        http_status(cli, 200, \"text/plain\", \"halo:\" + p)\n"
+              "        jika p == \"/tidak-ada\"\n"
+              "            http_status(cli, 404, \"text/plain\", \"not_found\")\n"
+              "        lain\n"
+              "            http_status(cli, 200, \"text/plain\", \"halo:\" + p)\n"
+              "        selesai\n"
               "    selesai\n"
               "selesai\n",
               encoding="utf-8",
           )
           subprocess.run(["python", "niat.py", "--build", "http_smoke_win.nt", "--keep-c", "-o", "http_smoke_win.exe"], check=True)
-          def read_resp(conn):
-              data = b""
+          def read_resp(conn, buf=b"", expect_body=True):
+              data = buf
               while b"\r\n\r\n" not in data:
                   chunk = conn.recv(4096)
                   assert chunk, f"EOF sebelum header: {data!r}"
@@ -248,11 +252,13 @@ jobs:
               for line in hdr.split(b"\r\n")[1:]:
                   if line.lower().startswith(b"content-length:"):
                       cl = int(line.split(b":", 1)[1].strip())
+              if not expect_body:
+                  return hdr.decode("latin1"), "", rest, cl
               while len(rest) < cl:
                   chunk = conn.recv(4096)
                   assert chunk, f"EOF sebelum body lengkap: {len(rest)}/{cl}"
                   rest += chunk
-              return hdr.decode("latin1"), rest[:cl].decode("utf-8")
+              return hdr.decode("latin1"), rest[:cl].decode("utf-8"), rest[cl:], cl
           proc = subprocess.Popen(["./http_smoke_win.exe"])
           try:
               conn = None
@@ -265,13 +271,32 @@ jobs:
               assert conn is not None, "Server HTTP Windows gagal menerima koneksi"
               with conn:
                   conn.settimeout(5)
+                  # 1. Keep-alive dasar
                   conn.sendall(b"GET /satu HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-                  h1, b1 = read_resp(conn)
-                  assert "200 OK" in h1 and "keep-alive" in h1.lower() and b1 == "halo:/satu", (h1, b1)
-                  conn.sendall(b"GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                  h2, b2 = read_resp(conn)
-                  assert "200 OK" in h2 and "close" in h2.lower() and b2 == "api_ok", (h2, b2)
-              print("WINDOWS_HTTP_WSAPOLL_OK")
+                  h1, b1, buf, cl1 = read_resp(conn)
+                  assert "200 OK" in h1 and "keep-alive" in h1.lower() and b1 == "halo:/satu" and cl1 == 10, (h1, b1, cl1)
+                  assert buf == b"", f"Sisa tak terduga setelah /satu: {buf!r}"
+                  # 2. Pipelining (2 request sekaligus)
+                  conn.sendall(
+                      b"GET /p1 HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+                      b"GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+                  )
+                  hp1, bp1, buf, clp1 = read_resp(conn, buf)
+                  assert "200 OK" in hp1 and "keep-alive" in hp1.lower() and bp1 == "halo:/p1" and clp1 == 8, (hp1, bp1, clp1)
+                  hp2, bp2, buf, clp2 = read_resp(conn, buf)
+                  assert "200 OK" in hp2 and "keep-alive" in hp2.lower() and bp2 == "api_ok" and clp2 == 6, (hp2, bp2, clp2)
+                  assert buf == b"", f"Sisa tak terduga setelah pipelining: {buf!r}"
+                  # 3. HEAD (Content-Length utuh, body 0 byte, tetap keep-alive)
+                  conn.sendall(b"HEAD /api HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+                  hhd, bhd, buf, clhd = read_resp(conn, buf, expect_body=False)
+                  assert "200 OK" in hhd and "keep-alive" in hhd.lower() and clhd == 6 and bhd == "", (hhd, bhd, clhd)
+                  assert buf == b"", f"Body bocor pada HEAD: {buf!r}"
+                  # 4. 404 Not Found + Connection: close (memastikan tidak ada sisa byte dari HEAD)
+                  conn.sendall(b"GET /tidak-ada HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                  h4, b4, buf, cl4 = read_resp(conn, buf)
+                  assert "404 Not Found" in h4 and "close" in h4.lower() and b4 == "not_found" and cl4 == 9, (h4, b4, cl4)
+                  assert buf == b"" and conn.recv(1) == b"", "Koneksi tidak ditutup setelah Connection: close"
+              print("WINDOWS_HTTP_WSAPOLL_OK (keep-alive, pipelining, HEAD, 404, close)")
           finally:
               proc.terminate()
               try:
