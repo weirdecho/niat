@@ -112,6 +112,24 @@ class NiatBreak(Exception):
 class NiatContinue(Exception):
     pass
 
+class NiatError(Exception):
+    """Ekspresi tidak bisa dievaluasi (nama tak dikenal, bagi nol, index salah, dll.)."""
+
+def _pesan_error(eksp, e):
+    if isinstance(e, NameError):
+        from niat_ast.typecheck import BUILTIN_FUNGSI
+        nama = getattr(e, "name", None)
+        if nama in BUILTIN_FUNGSI:
+            return f"'{nama}' belum didukung di mode run; pakai --build"
+        return f"nama belum dikenal di '{eksp}' ({e})"
+    if isinstance(e, ZeroDivisionError):
+        return f"tidak bisa membagi dengan nol: '{eksp}'"
+    if isinstance(e, IndexError):
+        return f"index di luar batas: '{eksp}'"
+    if isinstance(e, KeyError):
+        return f"key {e} tidak ada: '{eksp}'"
+    return f"tidak bisa menghitung '{eksp}' ({e})"
+
 def ubah_rentang(kode):
     """untuk i dari A sampai B  ->  bentuk 'selama' untuk interpreter."""
     dipakai = set(re.findall(r'\b\w+\b', kode))
@@ -139,6 +157,7 @@ def jalankan_niat(kode, cli_args=None):
     kode = ubah_rentang(normalisasi_bilingual(kode))
     env = {"args": list(cli_args or []), "jumlah_arg": len(cli_args or [])}
     _in_try = [False]
+    _baris_aktif = [0]
     fungsi = {}
     baris_list = kode.splitlines()
 
@@ -316,12 +335,16 @@ def jalankan_niat(kode, cli_args=None):
                 _code = compile(_tree, "<niat>", "eval")
                 return eval(_code, {"__builtins__": {}, **niat_builtins, **_bit_helpers, **user_fns}, env)
             return eval(eksp, {"__builtins__": {}, **niat_builtins, **user_fns}, env)
-        except Exception:
+        except NiatError:
+            raise
+        except Exception as e:
             # Gabungan teks + angka, mis. "- Rp " + item (samakan dengan build native)
             bagian = split_concat_terms(eksp)
             if len(bagian) > 1 and all(bagian) and any(b.startswith('"') and b.endswith('"') for b in bagian):
                 return "".join(str(evaluasi_ekspresi(b)) for b in bagian)
-            return env.get(eksp, eksp)
+            if eksp in env:
+                return env[eksp]
+            raise NiatError(_pesan_error(eksp, e))
 
     def format_teks(teks):
         def ganti(m):
@@ -353,6 +376,7 @@ def jalankan_niat(kode, cli_args=None):
         idx = start
         while idx < end:
             baris = baris_list[idx].strip()
+            _baris_aktif[0] = idx + 1
             if not baris or baris.startswith("#"):
                 idx += 1
                 continue
@@ -590,7 +614,11 @@ def jalankan_niat(kode, cli_args=None):
                 print(f"[Niat Error] Baris {idx+1} tidak dikenali: {baris}")
                 sys.exit(1)
 
-    eksekusi_blok(0, len(baris_list))
+    try:
+        eksekusi_blok(0, len(baris_list))
+    except NiatError as e:
+        print(f"[Niat Error] Baris {_baris_aktif[0]}: {e}")
+        sys.exit(1)
 
 # ==========================================
 # MODE 2: TRANSPILER KE C v0.6 (IMPOR + TANYA + RETURN + LIST + FLOAT + CONCAT)
