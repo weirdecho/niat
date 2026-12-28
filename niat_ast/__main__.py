@@ -159,8 +159,8 @@ def _serve_wasm_dir(wasm_out_path: str, port: int = 8080, html_path: str = ""):
 def _source_uses_http(kode: str) -> bool:
     """Deteksi sementara pemakaian HTTP yang belum didukung di target --win (Level 1)."""
     for line in kode.splitlines():
-        code_part = line.split("#", 1)[0]
-        code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_part)
+        code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+        code_part = code_part.split("#", 1)[0]
         if re.search(r"\b(?:http_listen|http_dengar|http_server)\s*\(", code_part):
             return True
     return False
