@@ -157,7 +157,7 @@ def _serve_wasm_dir(wasm_out_path: str, port: int = 8080, html_path: str = ""):
             print("\n[Niat Dev Server] Dihentikan.", flush=True)
 
 def _source_uses_http(kode: str) -> bool:
-    """Deteksi sementara pemakaian HTTP yang belum didukung di target --win (Level 1)."""
+    """Deteksi pemakaian fungsi HTTP pada kode sumber Niat."""
     for line in kode.splitlines():
         code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
         code_part = code_part.split("#", 1)[0]
@@ -171,13 +171,6 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
         print("[Niat AST Error] Flag --wasm dan --win tidak bisa digabung.", file=sys.stderr)
         sys.exit(1)
     kode = load_source_with_imports(file_nt)
-    if win and _source_uses_http(kode):
-        print(
-            "[Niat AST Error] Target --win Level 1 belum mendukung program HTTP "
-            "(http_listen/http_dengar/http_server); menunggu Level 2 (WSAPoll).",
-            file=sys.stderr,
-        )
-        sys.exit(1)
     if output:
         out_bin = os.path.abspath(output)
         label_bin = output
@@ -240,7 +233,7 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
             sys.exit(1)
     elif win:
         print(f"[Niat v1.5-AST] Generated {file_c} -> compiling Windows binary '{label_bin}'...")
-        gcc_cmd = ["x86_64-w64-mingw32-gcc", "-O3", "-s", file_c, "-o", out_bin, "-lm"]
+        gcc_cmd = ["x86_64-w64-mingw32-gcc", "-O3", "-s", file_c, "-o", out_bin, "-lm", "-lws2_32"]
         res = subprocess.run(gcc_cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print("[Niat AST Error] Gagal compile Windows binary dengan x86_64-w64-mingw32-gcc:\n" + res.stderr)
@@ -249,6 +242,8 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
         print(f"[Niat v1.5-AST] Generated {file_c} -> compiling binary '{label_bin}'...")
         gcc_cmd = ["gcc", "-O3", "-march=native", "-flto", "-s", file_c, "-o", out_bin]
         gcc_cmd.append("-lm")
+        if sys.platform == "win32":
+            gcc_cmd.append("-lws2_32")
         res = subprocess.run(gcc_cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print("[Niat AST Error] Gagal compile dengan gcc:\n" + res.stderr)

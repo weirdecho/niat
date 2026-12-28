@@ -1,3 +1,4 @@
+from pathlib import Path
 """Tes ringan CLI & codegen target Windows (--win) Level 1 tanpa memerlukan MinGW."""
 import os
 import subprocess
@@ -69,6 +70,8 @@ def test_win_command_tanpa_march_native_dan_flto(tmp_path):
     assert "-O3" in cmd
     assert "-s" in cmd
     assert "-lm" in cmd
+    assert "-lws2_32" in cmd
+    assert cmd.index("-lws2_32") > next(i for i, x in enumerate(cmd) if x.endswith(".c"))
     assert "-march=native" not in cmd
     assert "-flto" not in cmd
     assert cmd[cmd.index("-o") + 1] == expected_exe
@@ -77,18 +80,35 @@ def test_win_command_tanpa_march_native_dan_flto(tmp_path):
 @pytest.mark.parametrize("snippet", [
     "srv = http_listen(8080)\n",
     "srv = http_dengar(8080)\n",
-    "srv = http_server(8080)\n",
+    'http_html(0, "ok")\n',
 ])
-def test_win_menolak_http_level1(tmp_path, capsys, snippet):
+def test_win_mengizinkan_http_level2(tmp_path, snippet):
     src = tmp_path / "web.nt"
     src.write_text(snippet, encoding="utf-8")
+    out = tmp_path / "web"
+    expected_exe = str(out) + ".exe"
+    captured_c = {}
+
+    def fake_run(cmd, capture_output=True, text=True):
+        c_path = next(x for x in cmd if x.endswith(".c"))
+        captured_c["text"] = Path(c_path).read_text(encoding="utf-8")
+        with open(expected_exe, "wb") as f:
+            f.write(b"MZ")
+        res = MagicMock()
+        res.returncode = 0
+        res.stderr = ""
+        return res
+
     with patch.object(niat_main.shutil, "which", return_value="/usr/bin/x86_64-w64-mingw32-gcc"):
-        with pytest.raises(SystemExit) as exc:
-            niat_main.build_ast(str(src), output=str(tmp_path / "web"), win=True)
-    assert exc.value.code == 1
-    captured = capsys.readouterr()
-    assert "HTTP" in captured.err
-    assert "Level 1" in captured.err
+        with patch.object(niat_main.subprocess, "run", side_effect=fake_run) as mock_run:
+            niat_main.build_ast(str(src), output=str(out), win=True)
+
+    cmd = mock_run.call_args[0][0]
+    assert "-lws2_32" in cmd
+    assert cmd.index("-lws2_32") > next(i for i, x in enumerate(cmd) if x.endswith(".c"))
+    assert "WSAPoll" in captured_c["text"]
+    assert "WSAStartup" in captured_c["text"]
+    assert "winsock2.h" in captured_c["text"]
 
 
 def test_win_string_http_bukan_false_positive(tmp_path):

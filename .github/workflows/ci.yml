@@ -122,7 +122,28 @@ jobs:
           echo "=== Cek static build ==="
           x86_64-w64-mingw32-gcc -O3 -s -static smoke_win.exe.c -o smoke_win_static.exe -lm
           x86_64-w64-mingw32-objdump -p smoke_win_static.exe | grep "DLL Name" || true
-          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_win_static.exe
+          echo "=== Cross-compile HTTP Winsock2 (Level 2) ==="
+          cat << 'NTEOF' > http_smoke_win.nt
+          srv = http_listen(18089)
+          selama 1 == 1
+              cli = http_accept(srv)
+              p = http_path(cli)
+              jika p == "/api"
+                  http_status(cli, 200, "text/plain", "api_ok")
+              lain
+                  http_status(cli, 200, "text/plain", "halo:" + p)
+              selesai
+          selesai
+          NTEOF
+          python3 niat.py --win http_smoke_win.nt --keep-c -o http_smoke_win.exe
+          file http_smoke_win.exe
+          echo "=== DLL Name (HTTP --win) ==="
+          x86_64-w64-mingw32-objdump -p http_smoke_win.exe | grep "DLL Name" || true
+          x86_64-w64-mingw32-objdump -p http_smoke_win.exe | grep -qi "WS2_32\\.dll"
+          if x86_64-w64-mingw32-objdump -p http_smoke_win.exe | grep -qiE "libwinpthread-1\\.dll|libgcc_s_"; then
+            echo "::warning::http_smoke_win.exe bergantung pada runtime DLL MinGW"
+          fi
+          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_win_static.exe http_smoke_win.nt http_smoke_win.exe http_smoke_win.exe.c
 
   windows-smoke:
     runs-on: windows-latest
@@ -194,4 +215,76 @@ jobs:
               echo "::warning::smoke_win.exe (native --build) bergantung pada runtime DLL MinGW"
             fi
           fi
-          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_out.txt
+          echo "=== Native HTTP Winsock2 smoke test (WSAPoll + keep-alive) ==="
+          python - << 'PYEOF'
+          import socket, subprocess, time
+          from pathlib import Path
+          sock = socket.socket()
+          sock.bind(("127.0.0.1", 0))
+          port = sock.getsockname()[1]
+          sock.close()
+          Path("http_smoke_win.nt").write_text(
+              f"srv = http_listen({port})\n"
+              "selama 1 == 1\n"
+              "    cli = http_accept(srv)\n"
+              "    p = http_path(cli)\n"
+              "    jika p == \"/api\"\n"
+              "        http_status(cli, 200, \"text/plain\", \"api_ok\")\n"
+              "    lain\n"
+              "        http_status(cli, 200, \"text/plain\", \"halo:\" + p)\n"
+              "    selesai\n"
+              "selesai\n",
+              encoding="utf-8",
+          )
+          subprocess.run(["python", "niat.py", "--build", "http_smoke_win.nt", "--keep-c", "-o", "http_smoke_win.exe"], check=True)
+          def read_resp(conn):
+              data = b""
+              while b"\r\n\r\n" not in data:
+                  chunk = conn.recv(4096)
+                  assert chunk, f"EOF sebelum header: {data!r}"
+                  data += chunk
+              hdr, rest = data.split(b"\r\n\r\n", 1)
+              cl = 0
+              for line in hdr.split(b"\r\n")[1:]:
+                  if line.lower().startswith(b"content-length:"):
+                      cl = int(line.split(b":", 1)[1].strip())
+              while len(rest) < cl:
+                  chunk = conn.recv(4096)
+                  assert chunk, f"EOF sebelum body lengkap: {len(rest)}/{cl}"
+                  rest += chunk
+              return hdr.decode("latin1"), rest[:cl].decode("utf-8")
+          proc = subprocess.Popen(["./http_smoke_win.exe"])
+          try:
+              conn = None
+              for _ in range(50):
+                  try:
+                      conn = socket.create_connection(("127.0.0.1", port), timeout=2)
+                      break
+                  except OSError:
+                      time.sleep(0.1)
+              assert conn is not None, "Server HTTP Windows gagal menerima koneksi"
+              with conn:
+                  conn.settimeout(5)
+                  conn.sendall(b"GET /satu HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+                  h1, b1 = read_resp(conn)
+                  assert "200 OK" in h1 and "keep-alive" in h1.lower() and b1 == "halo:/satu", (h1, b1)
+                  conn.sendall(b"GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                  h2, b2 = read_resp(conn)
+                  assert "200 OK" in h2 and "close" in h2.lower() and b2 == "api_ok", (h2, b2)
+              print("WINDOWS_HTTP_WSAPOLL_OK")
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          PYEOF
+          if command -v objdump >/dev/null 2>&1; then
+            echo "=== DLL Name (native HTTP --build) ==="
+            objdump -p http_smoke_win.exe | grep "DLL Name" || true
+            objdump -p http_smoke_win.exe | grep -qi "WS2_32\\.dll"
+            if objdump -p http_smoke_win.exe | grep -qiE "libwinpthread-1\\.dll|libgcc_s_"; then
+              echo "::warning::http_smoke_win.exe (native --build) bergantung pada runtime DLL MinGW"
+            fi
+          fi
+          rm -f smoke_win.nt smoke_win.exe smoke_win.exe.c smoke_out.txt http_smoke_win.nt http_smoke_win.exe http_smoke_win.exe.c
