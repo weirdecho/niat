@@ -112,6 +112,23 @@ class NiatBreak(Exception):
 class NiatContinue(Exception):
     pass
 
+class _Kosong(str):
+    """Nilai key dict yang belum ada: sama dengan "" saat dibandingkan, 0 saat dijumlah angka (seperti hasil build)."""
+    def __new__(cls):
+        return super().__new__(cls, "")
+
+    def __add__(self, lain):
+        return lain if isinstance(lain, (int, float)) else str(lain)
+
+    __radd__ = __add__
+
+class _NiatDict(dict):
+    def __missing__(self, key):
+        return _Kosong()
+
+    def copy(self):
+        return _NiatDict(self)
+
 class NiatError(Exception):
     """Ekspresi tidak bisa dievaluasi (nama tak dikenal, bagi nol, index salah, dll.)."""
 
@@ -606,6 +623,8 @@ def jalankan_niat(kode, cli_args=None):
                         env[_rt] = val_rhs
                         env[kiri_s] = val_rhs
                     else:
+                        if type(val_rhs) is dict:
+                            val_rhs = _NiatDict(val_rhs)
                         if isinstance(val_rhs, (list, dict)) and not re.match(r'^(?:oper|move)\s+\w+$', _kanan_s):
                             val_rhs = val_rhs.copy()
                         env[kiri_s] = val_rhs
