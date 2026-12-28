@@ -96,11 +96,30 @@ static int niat_free_slots[NIAT_MAXFD];
 static int niat_free_top = 0;
 static int niat_wsa_ready = 0;
 
+static void niat_wsa_cleanup(void) {
+    if (!niat_wsa_ready) return;
+    for (int i = 0; i < niat_listener_count; i++) {
+        if (niat_listeners[i] != INVALID_SOCKET) {
+            closesocket(niat_listeners[i]);
+            niat_listeners[i] = INVALID_SOCKET;
+        }
+    }
+    niat_listener_count = 0;
+    for (int slot = 0; slot < NIAT_MAXFD; slot++) {
+        if (niat_conn[slot].buf) {
+            niat_drop(slot);
+        }
+    }
+    WSACleanup();
+    niat_wsa_ready = 0;
+}
+
 static int niat_wsa_init(void) {
     if (niat_wsa_ready) return 0;
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
     niat_wsa_ready = 1;
+    atexit(niat_wsa_cleanup);
     return 0;
 }
 
@@ -490,7 +509,38 @@ static long niat_http_send(long cli, const char *ctype, const char *body) {
     return niat_http_send_full(cli, 200, ctype, body, "");
 }
 
+static int niat_hex_nib(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+}
+
+static int niat_http_has_traversal(const char *path) {
+    if (!path || !*path) return 1;
+    if (strstr(path, "..") != NULL) return 1;
+    if (strchr(path, '\\') != NULL || strchr(path, ':') != NULL) return 1;
+    for (const char *p = path; *p; p++) {
+        if (*p == '%' && p[1] && p[2]) {
+            int hi = niat_hex_nib(p[1]);
+            int lo = niat_hex_nib(p[2]);
+            if (hi >= 0 && lo >= 0) {
+                int val = (hi << 4) | lo;
+                if (val == '.' || val == '/' || val == '\\') return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static long niat_http_send_file(long cli, const char *filepath, const char *ctype) {
+    if (niat_http_has_traversal(filepath)) {
+        return niat_http_send_full(cli, 403, "text/plain", "Forbidden", "");
+    }
+    struct stat st;
+    if (stat(filepath, &st) != 0 || S_ISDIR(st.st_mode)) {
+        return niat_http_send_full(cli, 404, "text/html", "<h1>404 Not Found</h1><p>File tidak ditemukan.</p>", "");
+    }
     FILE *f = fopen(filepath, "rb");
     if (!f) {
         return niat_http_send_full(cli, 404, "text/html", "<h1>404 Not Found</h1><p>File tidak ditemukan.</p>", "");
@@ -533,9 +583,20 @@ static const char *niat_mime_type(const char *path) {
 
 static long niat_http_send_static(long cli, const char *root_dir, const char *req_path) {
     if (!req_path || req_path[0] == '\0') req_path = "/";
-    if (strstr(req_path, "..")) {
+    if (req_path[0] != '/' || niat_http_has_traversal(req_path)) {
         return niat_http_send_full(cli, 403, "text/plain", "Forbidden", "");
     }
+
+    char norm_path[1024];
+    size_t nlen = strlen(req_path);
+    if (nlen >= sizeof(norm_path)) {
+        return niat_http_send_full(cli, 403, "text/plain", "Forbidden", "");
+    }
+    memcpy(norm_path, req_path, nlen + 1);
+    for (size_t i = 0; i < nlen; i++) {
+        if (norm_path[i] == '\\') norm_path[i] = '/';
+    }
+    req_path = norm_path;
 
     char full[2048];
     if (strcmp(req_path, "/") == 0) {
