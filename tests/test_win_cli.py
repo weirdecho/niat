@@ -105,3 +105,17 @@ def test_niat_py_forwarding_win_usage():
     res_bad = subprocess.run([sys.executable, niat_py, "dummy.nt", "--win"], capture_output=True, text=True)
     assert res_bad.returncode == 1
     assert "harus diletakkan sebelum nama file" in res_bad.stdout
+
+
+def test_niat_py_tolak_legacy_dan_win(tmp_path):
+    src = tmp_path / "hi.nt"
+    src.write_text('tampil "hi"\n', encoding="utf-8")
+    for flags in (["--build", "--legacy", "--win"], ["--build", "--win", "--legacy"]):
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "niat.py"), *flags, str(src)],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+        )
+        assert r.returncode == 1, f"{flags}: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}"
+        assert "--win tidak didukung pada mode --legacy" in (r.stdout + r.stderr)
