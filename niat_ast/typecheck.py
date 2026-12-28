@@ -216,7 +216,7 @@ def _infer_expr_type(expr, scope: Dict[str, str], funcs: Dict[str, FuncSig]) -> 
             return "long"
         return _infer_expr_type(expr.operand, scope, funcs)
     if isinstance(expr, A.BinOp):
-        if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or"):
+        if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or", "&", "|", "^", "<<", ">>"):
             return "long"
         if expr.op == "/":
             return "double"
@@ -256,7 +256,7 @@ def _infer_expr_type(expr, scope: Dict[str, str], funcs: Dict[str, FuncSig]) -> 
             return "list_str"
         if expr.name in STR_BUILTINS or expr.name == "gabung":
             return "str"
-        if expr.name in ("waktu_ms", "sin", "cos", "round", "hypot", "fmin", "fmax", "atan2", "sqrt", "fabs", "floor", "ceil", "pow", "angka", "acak", "clamp", "lerp", "smoothstep"):
+        if expr.name in ("waktu_ms", "sin", "cos", "round", "hypot", "fmin", "fmax", "atan2", "sqrt", "fabs", "floor", "ceil", "pow", "angka", "acak", "clamp", "lerp", "smoothstep", "abs", "min", "max", "sign", "approach"):
             return "double"
         if expr.name == "alloc_f64":
             return "list_double"
@@ -1501,6 +1501,7 @@ BUILTIN_ARITY = {
     "sin": 1, "cos": 1, "sqrt": 1, "fabs": 1, "round": 1, "floor": 1, "ceil": 1,
     "pow": 2, "cari": 2, "angka": 1, "pisah": 2, "gabung": 2, "hypot": 2, "fmin": 2, "fmax": 2, "atan2": 2,
     "clamp": 3, "lerp": 3, "smoothstep": 3,
+    "abs": 1, "min": 2, "max": 2, "sign": 1, "approach": 3,
     "rapikan": 1, "trim": 1, "besar": 1, "upper": 1, "kecil": 1, "lower": 1,
     "ganti": 3, "replace": 3, "baca": 1, "read": 1, "tanya": 1, "input": 1, "argumen": 1,
     "panjang": 1, "len": 1,

@@ -438,11 +438,43 @@ class Parser:
         return self.parse_comparison()
 
     def parse_comparison(self):
-        left = self.parse_additive()
+        left = self.parse_bitor()
         while self.cur.kind in COMP_OPS:
             op_tok = self.advance()
-            right = self.parse_additive()
+            right = self.parse_bitor()
             left = BinOp(op=COMP_OPS[op_tok.kind], left=left, right=right, line=op_tok.line, col=op_tok.col)
+        return left
+
+    def parse_bitor(self):
+        left = self.parse_bitxor()
+        while self.cur.kind == "PIPE":
+            op_tok = self.advance()
+            right = self.parse_bitxor()
+            left = BinOp(op="|", left=left, right=right, line=op_tok.line, col=op_tok.col)
+        return left
+
+    def parse_bitxor(self):
+        left = self.parse_bitand()
+        while self.cur.kind == "CARET":
+            op_tok = self.advance()
+            right = self.parse_bitand()
+            left = BinOp(op="^", left=left, right=right, line=op_tok.line, col=op_tok.col)
+        return left
+
+    def parse_bitand(self):
+        left = self.parse_shift()
+        while self.cur.kind == "AMP":
+            op_tok = self.advance()
+            right = self.parse_shift()
+            left = BinOp(op="&", left=left, right=right, line=op_tok.line, col=op_tok.col)
+        return left
+
+    def parse_shift(self):
+        left = self.parse_additive()
+        while self.cur.kind in ("LSHIFT", "RSHIFT"):
+            op_tok = self.advance()
+            right = self.parse_additive()
+            left = BinOp(op=op_tok.value, left=left, right=right, line=op_tok.line, col=op_tok.col)
         return left
 
     def parse_additive(self):

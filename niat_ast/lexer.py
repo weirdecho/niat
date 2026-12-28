@@ -10,6 +10,8 @@ TWO_CHAR_OPS = {
     "*=": "STAREQ",
     "/=": "SLASHEQ",
     "%=": "PERCENTEQ",
+    "<<": "LSHIFT",
+    ">>": "RSHIFT",
     "&&": "ANDAND",
     "||": "OROR",
 }
@@ -24,6 +26,9 @@ ONE_CHAR_TOKS = {
     "<": "LT",
     ">": "GT",
     "!": "BANG",
+    "&": "AMP",
+    "|": "PIPE",
+    "^": "CARET",
     "(": "LPAREN",
     ")": "RPAREN",
     "[": "LBRACK",
