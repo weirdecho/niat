@@ -502,5 +502,127 @@ tampil uji_ret()
     assert r.stdout.splitlines() == ["a", "b", "3", "1.0", "dua"]
 
 
+def test_batch5_break_continue_coba_dan_mod_edge(tmp_path):
+    kode_luar = '''i = 0
+selama i < 3
+    i += 1
+    coba
+        jika i == 1
+            lanjut
+        selesai
+        jika i == 2
+            berhenti
+        selesai
+    tangkap
+        tampil "SALAH_TANGKAP"
+    selesai
+selesai
+x = angka("bukan_angka")
+tampil x
+'''
+    dl = tmp_path / "bc_luar"
+    dl.mkdir()
+    (dl / "l.c").write_text(transpile_ast_to_c(kode_luar), encoding="utf-8")
+    subprocess.run(["gcc", "-O2", "-Wall", "l.c", "-o", "l", "-lm"], cwd=dl, check=True, capture_output=True)
+    rl = subprocess.run([str(dl / "l")], capture_output=True, text=True, timeout=10)
+    assert rl.returncode == 1 and "bukan angka" in rl.stderr and "SALAH_TANGKAP" not in rl.stdout, (
+        f"rc={rl.returncode} out={rl.stdout!r} err={rl.stderr!r}"
+    )
+
+    kode_ok = '''coba
+    i = 0
+    selama i < 3
+        i += 1
+        coba
+            jika i == 1
+                lanjut
+            selesai
+            jika i == 2
+                berhenti
+            selesai
+        tangkap
+            tampil "SALAH_INNER"
+        selesai
+    selesai
+    z = angka("tetap_ke_outer")
+    tampil z
+tangkap
+    tampil "OUTER_OK"
+selesai
+x = 10
+x %= "3"
+tampil x
+tampil (-1) % 3
+tampil 1 % (-3)
+tampil (-6) % 3
+tampil (-7) % (-3)
+a = -7
+a %= 3
+tampil a
+arr = [-1]
+arr[0] %= 3
+tampil arr[0]
+'''
+    dok = tmp_path / "bc_ok"
+    dok.mkdir()
+    (dok / "o.c").write_text(transpile_ast_to_c(kode_ok), encoding="utf-8")
+    subprocess.run(["gcc", "-O2", "-Wall", "o.c", "-o", "o", "-lm"], cwd=dok, check=True, capture_output=True)
+    ro = subprocess.run([str(dok / "o")], capture_output=True, text=True, check=True, timeout=10)
+    assert ro.stdout.splitlines() == ["OUTER_OK", "1.0", "2", "-2", "0", "-1", "2", "2"], ro.stdout
+
+    from niat_ast.typecheck import SemanticError
+    with pytest.raises(SemanticError):
+        transpile_ast_to_c('s = "10"\ns %= 3\n')
 
 
+def test_asan_ubsan_callee_raii_dan_break_continue_coba(tmp_path):
+    if not asan_tersedia(tmp_path):
+        pytest.skip("ASan/LeakSanitizer tidak bisa jalan di sini (mis. proot)")
+    kode = '''tugas callee_pecah(n)
+    ld = [1.5, 2.5]
+    ln = [10, 20]
+    ls = ["p-" + n, "q-xxxxxxxxxxxxxxxxxxxxxxxx"]
+    d = {"k": "nilai-" + n + "-xxxxxxxxxxxxxxxxxxxxxxxx"}
+    untuk setiap s di ls
+        ls = ["ganti"]
+        x = angka("bukan_angka")
+        kembali s + x
+    selesai
+    kembali panjang(ld) + panjang(ln) + panjang(ls) + panjang(d["k"])
+selesai
+
+gagal = 0
+k = 0
+selama k < 5
+    k += 1
+    coba
+        jika k == 2
+            lanjut
+        selesai
+        callee_pecah(k)
+    tangkap
+        gagal += 1
+    selesai
+selesai
+tampil gagal
+coba
+    j = 0
+    selama j < 3
+        j += 1
+        coba
+            berhenti
+        tangkap
+            tampil "SALAH"
+        selesai
+    selesai
+    callee_pecah(99)
+tangkap
+    tampil "CALLEE_OUTER_OK"
+selesai
+'''
+    exe = bangun(tmp_path, kode, "-g", "-O1", "-fsanitize=address,undefined",
+                 "-fno-sanitize-recover=all")
+    env = {**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"}
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["4", "CALLEE_OUTER_OK"]
