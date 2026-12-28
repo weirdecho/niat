@@ -364,3 +364,143 @@ selesai
     assert "niat_free(" in w_src and "niat_str_list_push" not in w_src
 
 
+def test_longjmp_raii_dan_kembali_dalam_coba(tmp_path):
+    kode = '''tugas pecah_raii(n)
+    ld = [1.5, 2.5, 3.5]
+    ln = [1, 2, 3, 4]
+    ls = ["satu-" + n, "dua-xxxxxxxxxxxxxxxxxxxxxxxx"]
+    d = {"k": "nilai-" + n + "-xxxxxxxxxxxxxxxxxxxxxxxx"}
+    untuk setiap s di ls
+        ls = ["ganti"]
+        x = angka("bukan_angka")
+        kembali s + x
+    selesai
+    kembali panjang(ld) + panjang(ln) + panjang(ls) + panjang(d["k"])
+selesai
+
+tugas kembali_dari_coba()
+    coba
+        kembali 7
+    tangkap
+        kembali -1
+    selesai
+selesai
+
+tugas jalankan(batas)
+    i = 0
+    gagal = 0
+    selama i < batas
+        i += 1
+        coba
+            pecah_raii(i)
+        tangkap
+            gagal += 1
+        selesai
+    selesai
+    kembali gagal
+selesai
+
+tampil kembali_dari_coba()
+tampil jalankan({n})
+coba
+    r = kembali_dari_coba()
+    tampil r
+    z = angka("tetap_tertangkap")
+    tampil z
+tangkap
+    tampil "ok_luar"
+selesai
+'''
+    def ukur_uordblks(n):
+        c_src = transpile_ast_to_c(kode.replace("{n}", str(n)))
+        c_src = '#include <malloc.h>\n' + c_src
+        needle = '    niat_tmp_lepas(0);\n    return 0;'
+        assert c_src.count(needle) == 1
+        c_src = c_src.replace(
+            needle,
+            '    niat_tmp_lepas(0);\n    fprintf(stderr, "uord=%zu\\n", mallinfo2().uordblks);\n    return 0;',
+            1,
+        )
+        d = tmp_path / f"raii_{n}"
+        d.mkdir()
+        (d / "p.c").write_text(c_src, encoding="utf-8")
+        subprocess.run(["gcc", "-O2", "-Wall", "p.c", "-o", "p", "-lm"], cwd=d, check=True, capture_output=True)
+        r = subprocess.run([str(d / "p")], capture_output=True, text=True, check=True, timeout=30)
+        assert r.stdout.strip() == f"7\n{n}\n7\nok_luar", f"output={r.stdout!r}"
+        for line in r.stderr.splitlines():
+            if line.startswith("uord="):
+                return int(line.split("=")[1])
+        raise AssertionError(f"uordblks tidak ditemukan di stderr: {r.stderr!r}")
+
+    u_kecil = ukur_uordblks(2000)
+    u_besar = ukur_uordblks(20000)
+    assert u_besar - u_kecil < 65536, f"bocor raii longjmp: 2000={u_kecil}, 20000={u_besar}"
+
+    # Pastikan setelah kembali_dari_coba() di luar coba, _niat_in_try kembali 0 (error tidak longjmp ke frame mati).
+    kode_luar = '''tugas kembali_dari_coba()
+    coba
+        kembali 1
+    tangkap
+        kembali 0
+    selesai
+selesai
+tampil kembali_dari_coba()
+tampil angka("bukan_angka")
+'''
+    c_luar = transpile_ast_to_c(kode_luar)
+    dl = tmp_path / "luar"
+    dl.mkdir()
+    (dl / "l.c").write_text(c_luar, encoding="utf-8")
+    subprocess.run(["gcc", "-O2", "l.c", "-o", "l", "-lm"], cwd=dl, check=True, capture_output=True)
+    rl = subprocess.run([str(dl / "l")], capture_output=True, text=True, timeout=10)
+    assert rl.returncode == 1 and "bukan angka" in rl.stderr, f"rc={rl.returncode} err={rl.stderr!r}"
+
+
+def test_asan_ubsan_throw_dan_foreach_snapshot(tmp_path):
+    if not asan_tersedia(tmp_path):
+        pytest.skip("ASan/LeakSanitizer tidak bisa jalan di sini (mis. proot)")
+    kode = '''tugas uji_throw()
+    coba
+        isi = baca("__file_tidak_ada_niat__.txt")
+        kembali panjang(isi)
+    tangkap e1
+        coba
+            x = angka("bukan_angka")
+            kembali x
+        tangkap e2
+            kembali 1
+        selesai
+    selesai
+    kembali 0
+selesai
+
+xs = ["a", "b"]
+untuk setiap x di xs
+    tampil x
+    xs = ["x", "y", "z"]
+selesai
+tampil panjang(xs)
+tampil uji_throw()
+
+tugas uji_ret()
+    ys = ["satu", "dua"]
+    untuk setiap y di ys
+        ys = ["lain"]
+        jika y == "dua"
+            kembali y
+        selesai
+    selesai
+    kembali ""
+selesai
+tampil uji_ret()
+'''
+    exe = bangun(tmp_path, kode, "-g", "-O1", "-fsanitize=address,undefined",
+                 "-fno-sanitize-recover=all")
+    env = {**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"}
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["a", "b", "3", "1.0", "dua"]
+
+
+
+

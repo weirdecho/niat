@@ -9,6 +9,7 @@ TWO_CHAR_OPS = {
     "-=": "MINUSEQ",
     "*=": "STAREQ",
     "/=": "SLASHEQ",
+    "%=": "PERCENTEQ",
     "&&": "ANDAND",
     "||": "OROR",
 }

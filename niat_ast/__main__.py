@@ -1,4 +1,6 @@
 import os
+import re
+import shutil
 import subprocess
 import sys
 from .codegen_c import load_source_with_imports, transpile_ast_to_c
@@ -154,18 +156,42 @@ def _serve_wasm_dir(wasm_out_path: str, port: int = 8080, html_path: str = ""):
         except KeyboardInterrupt:
             print("\n[Niat Dev Server] Dihentikan.", flush=True)
 
-def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool = False, safe: bool = False, html: bool = False, serve: bool = False, port: int = 8080):
+def _source_uses_http(kode: str) -> bool:
+    """Deteksi sementara pemakaian HTTP yang belum didukung di target --win (Level 1)."""
+    for line in kode.splitlines():
+        code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+        code_part = code_part.split("#", 1)[0]
+        if re.search(r"\b(?:http_listen|http_dengar|http_server)\s*\(", code_part):
+            return True
+    return False
+
+
+def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool = False, safe: bool = False, html: bool = False, serve: bool = False, port: int = 8080, win: bool = False):
+    if wasm and win:
+        print("[Niat AST Error] Flag --wasm dan --win tidak bisa digabung.", file=sys.stderr)
+        sys.exit(1)
     kode = load_source_with_imports(file_nt)
+    if win and _source_uses_http(kode):
+        print(
+            "[Niat AST Error] Target --win Level 1 belum mendukung program HTTP "
+            "(http_listen/http_dengar/http_server); menunggu Level 2 (WSAPoll).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     if output:
         out_bin = os.path.abspath(output)
+        label_bin = output
+        if win and not out_bin.lower().endswith(".exe"):
+            out_bin = out_bin + ".exe"
+            label_bin = label_bin + ".exe"
         out_dir = os.path.dirname(out_bin)
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
         file_c = out_bin + ".c"
-        label_bin = output
     else:
         base_name = os.path.splitext(os.path.basename(file_nt))[0]
-        out_bin = base_name + (".wasm" if wasm else "")
+        ext = ".wasm" if wasm else (".exe" if win else "")
+        out_bin = base_name + ext
         file_c = out_bin + ".c"
         label_bin = out_bin
 
@@ -191,6 +217,14 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
             file=sys.stderr,
         )
         sys.exit(1)
+    if win and not shutil.which("x86_64-w64-mingw32-gcc"):
+        print(
+            "[Niat AST Error] Compiler 'x86_64-w64-mingw32-gcc' tidak ditemukan. "
+            "Pasang MinGW-w64 (mis. 'sudo apt install gcc-mingw-w64-x86-64') untuk memakai --win.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     with open(file_c, "w", encoding="utf-8") as f:
         f.write(kode_c)
 
@@ -203,6 +237,13 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print("[Niat AST Error] Gagal compile wasm dengan clang:\n" + res.stderr)
+            sys.exit(1)
+    elif win:
+        print(f"[Niat v1.5-AST] Generated {file_c} -> compiling Windows binary '{label_bin}'...")
+        gcc_cmd = ["x86_64-w64-mingw32-gcc", "-O3", "-s", file_c, "-o", out_bin, "-lm"]
+        res = subprocess.run(gcc_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            print("[Niat AST Error] Gagal compile Windows binary dengan x86_64-w64-mingw32-gcc:\n" + res.stderr)
             sys.exit(1)
     else:
         print(f"[Niat v1.5-AST] Generated {file_c} -> compiling binary '{label_bin}'...")
@@ -246,6 +287,7 @@ def main():
     keep_c = False
     build = False
     wasm = False
+    win = False
     safe = False
     html = False
     serve = False
@@ -263,6 +305,10 @@ def main():
             i += 1
         elif a == "--wasm":
             wasm = True
+            build = True
+            i += 1
+        elif a == "--win":
+            win = True
             build = True
             i += 1
         elif a == "--safe":
@@ -298,9 +344,9 @@ def main():
             i += 1
 
     if not build or not files:
-        print("Pemakaian: python3 -m niat_ast --build <file.nt> [--keep-c] [-o <output>]")
+        print("Pemakaian: python3 -m niat_ast --build <file.nt> [--keep-c] [--win|--wasm] [-o <output>]")
         sys.exit(1)
-    build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port)
+    build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port, win=win)
 
 
 if __name__ == "__main__":
