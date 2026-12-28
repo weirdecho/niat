@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 from . import ast_nodes as A
 from .parser import parse
-from .typecheck import TypeInfo, analyze, _infer_expr_type, STR_BUILTINS, LEN_BUILTINS
+from .typecheck import SemanticError, TypeInfo, analyze, _infer_expr_type, STR_BUILTINS, LEN_BUILTINS
 
 NIAT_PY_PATH = Path(__file__).resolve().parent.parent / "niat.py"
 
@@ -654,8 +654,17 @@ class CCodeGen:
             return scope.get(nm, "unknown")
         return _infer_expr_type(expr, scope, self.info.funcs)
 
+    def _tolak_wadah(self, t: str, node):
+        """list/dict belum bisa diubah jadi teks di native; tanpa ini hasilnya alamat memori atau error gcc."""
+        if t == "dict" or t.startswith("list_"):
+            jenis = "dict" if t == "dict" else "list"
+            raise SemanticError(
+                f"Belum bisa menampilkan/menggabungkan {jenis} utuh di hasil build. Akses isinya satu per satu.",
+                getattr(node, "line", 1), getattr(node, "col", 1), code="E0014",
+            )
+
     def _fmt_to_printf(
-        self, teks: str, scope: Dict[str, str], promoted: Set[str], rename: Dict[str, str]
+        self, teks: str, scope: Dict[str, str], promoted: Set[str], rename: Dict[str, str], node=None
     ) -> Tuple[str, List[str]]:
         fmt_parts: List[str] = []
         args: List[str] = []
@@ -669,6 +678,7 @@ class CCodeGen:
                 args.append(rename[v])
             else:
                 t = scope.get(v, "long")
+                self._tolak_wadah(t, node)
                 if t == "double" and v in promoted:
                     fmt_parts.append("%s")
                     args.append(f"niat_str_auto({v})")
@@ -689,6 +699,7 @@ class CCodeGen:
         if isinstance(expr, A.UnaryOp) and expr.op == "-":
             return f"niat_str_double((double)({self._emit_expr(expr, scope, promoted, rename)}))"
         t = self._expr_type(expr, scope, rename)
+        self._tolak_wadah(t, expr)
         ce = self._emit_expr(expr, scope, promoted, rename)
         if t == "str":
             return ce
@@ -1383,7 +1394,7 @@ class CCodeGen:
                 if not node.args:
                     out.append(f'{indent}puts("");')
                 elif len(node.args) == 1 and isinstance(node.args[0], A.StringLit) and re.search(r"\{\w+\}", node.args[0].value):
-                    fmt, args = self._fmt_to_printf(node.args[0].value, scope, promoted, rename)
+                    fmt, args = self._fmt_to_printf(node.args[0].value, scope, promoted, rename, node.args[0])
                     if args:
                         out.append(f'{indent}printf("{fmt}\\n", {", ".join(args)});')
                     else:
@@ -1393,6 +1404,7 @@ class CCodeGen:
                     args = []
                     for arg in node.args:
                         t = self._expr_type(arg, scope, rename)
+                        self._tolak_wadah(t, arg)
                         ce = self._emit_expr(arg, scope, promoted, rename)
                         if isinstance(arg, A.UnaryOp) and arg.op == "-" and t == "str":
                             fmts.append("%s")
@@ -1416,7 +1428,7 @@ class CCodeGen:
                 pe = self._emit_to_str(node.path, scope, promoted, rename)
                 if isinstance(node.value, A.StringLit) and re.search(r"\{\w+\}", node.value.value):
                     buf = self.next_id("sb")
-                    fmt, args = self._fmt_to_printf(node.value.value, scope, promoted, rename)
+                    fmt, args = self._fmt_to_printf(node.value.value, scope, promoted, rename, node.value)
                     out.append(f"{indent}{{")
                     out.append(f"{indent}    char {buf}[4096];")
                     out.append(f'{indent}    snprintf({buf}, sizeof({buf}), "{fmt}", {", ".join(args)});')
