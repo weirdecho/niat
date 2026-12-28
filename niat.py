@@ -2640,6 +2640,8 @@ if __name__ == "__main__":
         out_path = ""
         files = []
         i = 0
+        cc = "gcc"
+        cc_set = False
         while i < len(raw_args):
             a = raw_args[i]
             if a == "--keep-c":
@@ -2651,6 +2653,13 @@ if __name__ == "__main__":
             elif a == "--unsafe":
                 safe = False
                 i += 1
+            elif a == "--cc":
+                if i + 1 >= len(raw_args) or raw_args[i + 1] not in ("gcc", "clang"):
+                    print("[Niat Error] Flag --cc membutuhkan nilai 'gcc' atau 'clang'.")
+                    sys.exit(1)
+                cc = raw_args[i + 1]
+                cc_set = True
+                i += 2
             elif a == "--win":
                 win = True
                 i += 1
@@ -2676,6 +2685,9 @@ if __name__ == "__main__":
             print("[Niat Error] File .nt tidak disebutkan.")
             sys.exit(1)
         if use_legacy:
+            if cc_set:
+                print("[Niat Error] Flag --cc tidak didukung pada mode --legacy.")
+                sys.exit(1)
             if out_path:
                 print("[Niat Error] Flag -o tidak didukung pada mode --legacy.")
                 sys.exit(1)
@@ -2688,7 +2700,10 @@ if __name__ == "__main__":
             if niat_dir not in sys.path:
                 sys.path.insert(0, niat_dir)
             from niat_ast.__main__ import build_ast
-            build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe, win=win)
+            if cc_set and win:
+                print("[Niat Error] Flag --cc tidak didukung bersamaan dengan --win.")
+                sys.exit(1)
+            build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe, win=win, cc=cc)
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-v", "--version", "version"):
         print("Niat Language v1.6.0")
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help", "help"):
