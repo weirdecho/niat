@@ -456,4 +456,51 @@ tampil angka("bukan_angka")
     assert rl.returncode == 1 and "bukan angka" in rl.stderr, f"rc={rl.returncode} err={rl.stderr!r}"
 
 
+def test_asan_ubsan_throw_dan_foreach_snapshot(tmp_path):
+    if not asan_tersedia(tmp_path):
+        pytest.skip("ASan/LeakSanitizer tidak bisa jalan di sini (mis. proot)")
+    kode = '''tugas uji_throw()
+    coba
+        isi = baca("__file_tidak_ada_niat__.txt")
+        kembali panjang(isi)
+    tangkap e1
+        coba
+            x = angka("bukan_angka")
+            kembali x
+        tangkap e2
+            kembali 1
+        selesai
+    selesai
+    kembali 0
+selesai
+
+xs = ["a", "b"]
+untuk setiap x di xs
+    tampil x
+    xs = ["x", "y", "z"]
+selesai
+tampil panjang(xs)
+tampil uji_throw()
+
+tugas uji_ret()
+    ys = ["satu", "dua"]
+    untuk setiap y di ys
+        ys = ["lain"]
+        jika y == "dua"
+            kembali y
+        selesai
+    selesai
+    kembali ""
+selesai
+tampil uji_ret()
+'''
+    exe = bangun(tmp_path, kode, "-g", "-O1", "-fsanitize=address,undefined",
+                 "-fno-sanitize-recover=all")
+    env = {**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"}
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["a", "b", "3", "1", "dua"]
+
+
+
 
