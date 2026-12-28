@@ -124,17 +124,17 @@ jobs:
           x86_64-w64-mingw32-objdump -p smoke_win_static.exe | grep "DLL Name" || true
           echo "=== Cross-compile HTTP Winsock2 (Level 2) ==="
           cat << 'NTEOF' > http_smoke_win.nt
-srv = http_listen(18089)
-selama 1 == 1
-    cli = http_accept(srv)
-    p = http_path(cli)
-    jika p == "/api"
-        http_send(cli, "text/plain", "api_ok")
-    lain
-        http_send(cli, "text/plain", "halo:" + p)
-    selesai
-selesai
-NTEOF
+          srv = http_listen(18089)
+          selama 1 == 1
+              cli = http_accept(srv)
+              p = http_path(cli)
+              jika p == "/api"
+                  http_send(cli, "text/plain", "api_ok")
+              lain
+                  http_send(cli, "text/plain", "halo:" + p)
+              selesai
+          selesai
+          NTEOF
           python3 niat.py --win http_smoke_win.nt --keep-c -o http_smoke_win.exe
           file http_smoke_win.exe
           echo "=== DLL Name (HTTP --win) ==="
