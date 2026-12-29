@@ -2397,7 +2397,7 @@ def transpile_ast_to_c(source: str, wasm: bool = False, safe: bool = False) -> s
             assert "#include <setjmp.h>" in code, "Header <setjmp.h> tidak ditemukan di runtime C"
             code = code.replace(
                 "#include <setjmp.h>",
-                "#include <setjmp.h>\nstatic void niat_throw(void);",
+                "#include <setjmp.h>\n#if defined(__GNUC__) || defined(__clang__)\n__attribute__((cold, noinline, noreturn))\n#endif\nstatic void niat_throw(void);",
                 1,
             )
             code = code.replace(
@@ -2423,7 +2423,7 @@ __attribute__((cold, noinline, noreturn))
 #endif
 static void niat_bounds_fail(long idx, long len, int line) {
     if (_niat_in_try) niat_throw();
-    fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\\n", line, idx, len);
+    fprintf(stderr, "[NIAT Safe Mode] Index out of bounds (baris %d): index %ld di luar batas [0..%ld)\n", line, idx, len);
     exit(1);
 }
 static inline long niat_bounds_check(long idx, long len, int line) {
@@ -2679,6 +2679,9 @@ static inline void niat_scope_drain(NiatStrScope* target) {
     }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((cold, noinline, noreturn))
+#endif
 static void niat_throw(void) {
     niat_scope_drain(_niat_try_sc_target);
     _niat_try_sc_target = NULL;
@@ -2704,6 +2707,9 @@ static long niat_cari(const char* teks, const char* kata) {
     return pos;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static double niat_angka(const char* s) {
     const char* a = s;
     while (isspace((unsigned char)*a)) a++;
