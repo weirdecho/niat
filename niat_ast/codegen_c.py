@@ -869,8 +869,21 @@ class CCodeGen:
             if scope.get(nm) != "long":
                 return None
             return nonneg_long.get(nm)
+        def _is_long_expr(e) -> bool:
+            if isinstance(e, A.IntLit):
+                return True
+            if isinstance(e, A.Var):
+                return scope.get(aliases.get(e.name, e.name)) == "long"
+            if isinstance(e, A.Index) and isinstance(e.target, A.Var):
+                return scope.get(aliases.get(e.target.name, e.target.name)) == "list_long"
+            if isinstance(e, A.UnaryOp) and e.op in ("+", "-"):
+                return _is_long_expr(e.operand)
+            if isinstance(e, A.BinOp) and e.op in ("+", "-", "*", "%"):
+                return _is_long_expr(e.left) and _is_long_expr(e.right)
+            return False
+
         if isinstance(expr, A.BinOp):
-            if expr.op == "%" and isinstance(expr.right, A.IntLit):
+            if expr.op == "%" and isinstance(expr.right, A.IntLit) and _is_long_expr(expr.left):
                 k = int(expr.right.value)
                 if 1 <= k <= lim:
                     return (0, k - 1)

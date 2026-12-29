@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Bandingkan Bahasa — Niat v1.4</title>
+<title>Bandingkan Bahasa — Niat v1.6</title>
 <style>
   :root {
     --bg: #0b0e14;
@@ -206,7 +206,7 @@
 <body>
 <header>
   <div class="wrap top">
-    <h1><span>Niat v1.4</span> · Bandingkan Bahasa</h1>
+    <h1><span>Niat v1.6</span> · Bandingkan Bahasa</h1>
     <a class="back-btn" href="./index.html">← Kembali ke Playground</a>
   </div>
 </header>
@@ -226,7 +226,7 @@
       <thead>
         <tr>
           <th>Aspek</th>
-          <th class="hl">Niat v1.4</th>
+          <th class="hl">Niat v1.6</th>
           <th>Python</th>
           <th>JavaScript</th>
           <th>C</th>
@@ -263,7 +263,7 @@
         </tr>
         <tr>
           <td>Ukuran Output Native</td>
-          <td class="hl">~66 KB (via C) / ~1,5 KB (Wasm)</td>
+          <td class="hl">~66 KB (GCC) / ~6–8 KB (Clang ARM64) / ~1,5 KB (Wasm)</td>
           <td>Butuh runtime Python</td>
           <td>Butuh runtime JS/Node</td>
           <td>~16–70 KB</td>
@@ -389,7 +389,7 @@ selama baris <= tinggi
     tampil spasi + bintang
     baris = baris + 1
 selesai`,
-        note: "Jalan mulus di Browser JS, CLI Python, maupun binary C (~66 KB) dengan output identik."
+        note: "Jalan mulus di Browser JS, CLI Python, maupun binary C (~66 KB GCC / ~6–8 KB Clang ARM64) dengan output identik."
       },
       niat_en: {
         code: `height = 5
@@ -458,7 +458,7 @@ selesai
 // file: utama.nt
 impor "matematika"
 tampil kuadrat(6)`,
-        note: "Niat v1.4 otomatis menambahkan ekstensi .nt dan mencari ke folder stdlib/."
+        note: "Niat v1.6 otomatis menambahkan ekstensi .nt dan mencari ke folder stdlib/."
       },
       niat_en: {
         code: `// file: matematika.nt
