@@ -166,7 +166,7 @@ def _source_uses_http(kode: str) -> bool:
     return False
 
 
-def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool = False, safe: bool = False, html: bool = False, serve: bool = False, port: int = 8080, win: bool = False):
+def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool = False, safe: bool = False, html: bool = False, serve: bool = False, port: int = 8080, win: bool = False, cc: str = "gcc"):
     if wasm and win:
         print("[Niat AST Error] Flag --wasm dan --win tidak bisa digabung.", file=sys.stderr)
         sys.exit(1)
@@ -240,13 +240,25 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
             sys.exit(1)
     else:
         print(f"[Niat v1.6-AST] Generated {file_c} -> compiling binary '{label_bin}'...")
-        gcc_cmd = ["gcc", "-O3", "-march=native", "-flto", "-s", file_c, "-o", out_bin]
+        if cc == "clang":
+            cc_bin = shutil.which("clang")
+            if not cc_bin and os.path.exists("/data/data/com.termux/files/usr/bin/clang"):
+                cc_bin = "/data/data/com.termux/files/usr/bin/clang"
+            if not cc_bin:
+                print("[Niat AST Error] Compiler 'clang' tidak ditemukan di PATH.")
+                sys.exit(1)
+            gcc_cmd = [cc_bin, "-O3", "-march=native", "-s", "-Wno-parentheses-equality", file_c, "-o", out_bin]
+        elif cc == "gcc":
+            gcc_cmd = ["gcc", "-O3", "-march=native", "-flto", "-s", file_c, "-o", out_bin]
+        else:
+            print(f"[Niat AST Error] Backend --cc tidak dikenal: {cc} (pilih: gcc atau clang).")
+            sys.exit(1)
         gcc_cmd.append("-lm")
         if sys.platform == "win32":
             gcc_cmd.append("-lws2_32")
         res = subprocess.run(gcc_cmd, capture_output=True, text=True)
         if res.returncode != 0:
-            print("[Niat AST Error] Gagal compile dengan gcc:\n" + res.stderr)
+            print(f"[Niat AST Error] Gagal compile dengan {cc}:\n" + res.stderr)
             sys.exit(1)
 
     if not keep_c and os.path.exists(file_c):
@@ -288,6 +300,7 @@ def main():
     html = False
     serve = False
     port = 8080
+    cc = "gcc"
     output = ""
     files = []
     i = 0
@@ -329,6 +342,12 @@ def main():
                 sys.exit(1)
             port = int(raw_args[i + 1])
             i += 2
+        elif a == "--cc":
+            if i + 1 >= len(raw_args) or raw_args[i + 1] not in ("gcc", "clang"):
+                print("[Niat AST Error] Flag --cc membutuhkan nilai 'gcc' atau 'clang'.")
+                sys.exit(1)
+            cc = raw_args[i + 1]
+            i += 2
         elif a in ("-o", "--output"):
             if i + 1 >= len(raw_args):
                 print("[Niat AST Error] Flag -o membutuhkan path output.")
@@ -347,7 +366,7 @@ def main():
         sys.exit(1)
     if not wasm:
         safe = not unsafe
-    build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port, win=win)
+    build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port, win=win, cc=cc)
 
 
 if __name__ == "__main__":
