@@ -68,6 +68,20 @@ def test_gate2_imod_and_nzd_proofs():
         _, rz = _compile_and_run(td, "g2_div0", "u = -0.5\ntampil 1.0 / (u + 0.5)\n", expect_rc=1)
         assert "nol" in rz.stderr.lower(), rz.stderr
 
+        # Sudut tepi IEEE-754: (-1e-18, ditulis tanpa notasi ilmiah) % 4 membulat ke 4.0, sehingga 3 - a == -1.0 dan (-1.0) % 5 == 4.0
+        k_eps = (
+            "x = -1.0 / (1000000000.0 * 1000000000.0)\n"
+            "a = x % 4\n"
+            "b = 3 - a\n"
+            "tampil a\n"
+            "tampil b\n"
+            "tampil b % 5\n"
+            "tampil (3 - ((-1.0 / (1000000000.0 * 1000000000.0)) % 4)) % 5\n"
+        )
+        _, re_eps = _compile_and_run(td, "g2_ieee_eps", k_eps)
+        ep = [float(ln) for ln in re_eps.stdout.splitlines()]
+        assert ep == [4.0, -1.0, 4.0, 4.0], ep
+
 
 def test_gate3_cold_trap_and_cse():
     with tempfile.TemporaryDirectory() as td:
@@ -179,6 +193,12 @@ def test_gate5_static_lists_and_cli_cc():
             capture_output=True, text=True,
         )
         assert r_bad.returncode != 0
+        for bad_cc in ("clang", "gcc"):
+            r_wc = subprocess.run(
+                [sys.executable, "-m", "niat_ast", "--build", str(src_cli), "--win", "--cc", bad_cc, "-o", str(td / "w.exe")],
+                capture_output=True, text=True,
+            )
+            assert r_wc.returncode != 0 and "--cc" in (r_wc.stdout + r_wc.stderr), (bad_cc, r_wc.stdout, r_wc.stderr)
 
         niat_py = str(ROOT / "niat.py")
         if shutil.which("clang"):
