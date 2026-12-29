@@ -170,6 +170,9 @@ def build_ast(file_nt: str, keep_c: bool = False, output: str = "", wasm: bool =
     if wasm and win:
         print("[Niat AST Error] Flag --wasm dan --win tidak bisa digabung.", file=sys.stderr)
         sys.exit(1)
+    if win and cc != "gcc":
+        print("[Niat AST Error] Flag --cc tidak didukung bersamaan dengan --win.", file=sys.stderr)
+        sys.exit(1)
     kode = load_source_with_imports(file_nt)
     if output:
         out_bin = os.path.abspath(output)
@@ -301,6 +304,7 @@ def main():
     serve = False
     port = 8080
     cc = "gcc"
+    cc_set = False
     output = ""
     files = []
     i = 0
@@ -347,6 +351,7 @@ def main():
                 print("[Niat AST Error] Flag --cc membutuhkan nilai 'gcc' atau 'clang'.")
                 sys.exit(1)
             cc = raw_args[i + 1]
+            cc_set = True
             i += 2
         elif a in ("-o", "--output"):
             if i + 1 >= len(raw_args):
@@ -366,6 +371,9 @@ def main():
         sys.exit(1)
     if not wasm:
         safe = not unsafe
+    if cc_set and win:
+        print("[Niat AST Error] Flag --cc tidak didukung bersamaan dengan --win.", file=sys.stderr)
+        sys.exit(1)
     build_ast(files[0], keep_c=keep_c, output=output, wasm=wasm, safe=safe, html=html, serve=serve, port=port, win=win, cc=cc)
 
 

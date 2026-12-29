@@ -7,11 +7,19 @@
 - **Demo Game WASM (NIAT ASTRO):** [https://weirdechomedia-maker.github.io/niat/astro.html](https://weirdechomedia-maker.github.io/niat/astro.html) *(0-import freestanding WASM, ~33 KB)*
 - **Demo Visual Race (NIAT vs JS):** [https://weirdechomedia-maker.github.io/niat/race.html](https://weirdechomedia-maker.github.io/niat/race.html) *(N-Body WASM 5.3 KB, 0-import, Fair JIT Benchmark)*
 
-**Niat** adalah bahasa pemrograman ringan **Bilingual (Bahasa Indonesia & English)** dengan *interpreter* Python, *transpiler/compiler* native via **C (`gcc -O3 -march=native -flto -s`)** (~**66 KB** di Linux), target **Windows `.exe` (`--win` / MinGW-w64, ~20 KB native / ~62 KB cross-compile)**, serta *compiler* **WebAssembly freestanding (`--wasm`)** tanpa `libc`/POSIX (0 import).
+**Niat** adalah bahasa pemrograman ringan **Bilingual (Bahasa Indonesia & English)** dengan *interpreter* Python, *transpiler/compiler* native via **C (`gcc -O3 -march=native -flto -s`, ~66 KB di Linux; atau `--cc clang`, ~6–8 KB di Linux ARM64)**, target **Windows `.exe` (`--win` / MinGW-w64, ~20 KB native / ~62 KB cross-compile)**, serta *compiler* **WebAssembly freestanding (`--wasm`)** tanpa `libc`/POSIX (0 import).
 
 Sejak **v1.3.0**, engine **2-pass AST (`niat_ast`)** menjadi *default* untuk `--build`, sementara engine regex **v1.2.4** tetap tersedia sebagai fallback lewat `--legacy`. Pada **v1.3.1**, format cetak bilangan pecahan (*float*) di runtime C dan *codegen* AST disamakan dengan gaya Python (`%.15g` + `.0`).
 
 ---
+
+## Pembaruan Pasca-v1.6.0 (PR #10 & Hardening)
+- **5-Gate Zero-Tax Lowering (`niat_ast/codegen_c.py`):** Elisi `niat_tmp_lepas` pada loop numerik murni, bukti interval/konstanta modulo & bagi nol (dengan guard tipe `long` di `_long_interval` untuk sudut tepi `double % k` IEEE-754), *cold-trap* + CSE `niat_bounds_check`, lowering rantai `if/else-if` integer ke `switch`, dan promosi list lokal statis (`static const unsigned char[]` / stack array).
+- **Opsi Backend `--cc <gcc|clang>`:** Tersedia di `niat.py` dan `niat_ast` (default tetap `gcc`; kombinasi `--win --cc` ditolak eksplisit pada keduanya). Dijaga suite regresi permanen `tests/test_perf_gates.py`.
+- **Paritas Statistik vs Rust (ARM64, N = 1.600.000, 15 ronde teracak `seed=42`):** Dengan *bounds checking* aktif pada kedua bahasa (Niat default `safe=True` vs `rustc -O3` / `rustc -O3 -C target-cpu=native -C lto=fat`), `niat --cc clang` berada di zona paritas statistik (uji tanda dua-sisi, α = 0,05):
+  - **Arena A (Compiled Math):** **54.18 ms** (IQR 7.26, ~6.4 KB*) vs `rs_O` **54.54 ms** (`med_diff` -4.75 ms, menang 11/15, `p = 0.1185`) dan `rs_nat` **54.17 ms** (`med_diff` -3.26 ms, menang 10/15, `p = 0.3018`).
+  - **Arena B (Dynamic RPN Bytecode VM):** **109.94 ms** (IQR 6.87, ~7.4 KB*) vs `rs_O` **110.56 ms** (`med_diff` -2.78 ms, menang 9/15, `p = 0.6072`) dan `rs_nat` **109.19 ms** (`med_diff` -0.95 ms, menang 8/15, `p = 1.0`). Dengan `--unsafe`: **102.38 ms** (~6.8 KB*), memisahkan biaya 19 titik `niat_bounds_check` sebesar **+9.69 ms** (0/15, `p = 6.104e-5`).
+  - *\*Ukuran binary `clang` (~6.4–7.4 KB) vs `gcc` (~66 KB) di Linux ARM64 umumnya turut dipengaruhi penyelarasan segmen ELF bawaan linker masing-masing; binary pembanding Rust berukuran ~2.14–4.54 MB.*
 
 ## Yang Baru di v1.6.0
 - **Target Windows (`niatWin` Level 1 & Level 2):** Flag `--win` (cross-compile via `x86_64-w64-mingw32-gcc` tanpa `-march=native`/`-flto`, output `.exe`) dan build native Windows (`--build`) dengan `SetConsoleOutputCP(CP_UTF8)` dan `QueryPerformanceCounter()`. Runtime HTTP `niat_ast/http_runtime.c` kini lintas platform memakai **Winsock2 (`WSAPoll()`)**, pemetaan slot `SOCKET` 64-bit aman LLP64, dan linkage `-lws2_32` (`KERNEL32.dll`, `msvcrt.dll`/UCRT, `WS2_32.dll` — tanpa ketergantungan DLL runtime MinGW).
@@ -119,7 +127,7 @@ python3 niat.py program.nt arg1 arg2
 # 2. Build native binary (DEFAULT: 2-pass AST)
 python3 niat.py --build examples/bench.nt
 python3 niat.py --build examples/bench.nt -o /tmp/bench --keep-c
-python3 niat.py --build program.nt -o /tmp/program --safe
+python3 niat.py --build program.nt -o /tmp/program            # default aman; opsional: --cc clang atau --unsafe
 
 # 3. Fallback ke engine regex v1.2.4
 python3 niat.py --build examples/bench.nt --legacy
@@ -194,11 +202,11 @@ python3 tests/test_v152.py
 
 > Build native (`--build`, `--win`) kini memakai mode aman secara default; matikan dengan `--unsafe`. Target `--wasm` tetap *opt-in* lewat `--safe`.
 
-Secara default, build C dan WASM tidak menyisipkan pengecekan batas indeks agar tetap tanpa overhead runtime tambahan. Tambahkan flag `--safe` untuk mengaktifkan *bounds checking* pada akses dan penulisan list lokal, global, maupun parameter list fungsi (termasuk parameter array yang diteruskan dari JavaScript lewat `alloc_f64` pada target WASM):
+Pada build native (`--build`, `--win`), *bounds checking* aktif secara default (tambahkan `--unsafe` untuk menonaktifkannya). Pada target `--wasm`, *bounds checking* masih bersifat *opt-in* lewat `--safe`. Cakupan pemeriksaan meliputi akses dan penulisan list lokal, global, maupun parameter list fungsi (termasuk parameter array yang diteruskan dari JavaScript lewat `alloc_f64` pada target WASM):
 
 ```bash
 # Native C: berhenti dengan pesan error + nomor baris file .nt jika indeks di luar batas
-python3 niat.py --build program.nt -o program --safe
+python3 niat.py --build program.nt -o program                 # default aman (--unsafe untuk mematikan, --cc clang opsional)
 
 # Freestanding WASM: memicu trap (__builtin_trap()) saat indeks di luar batas
 python3 niat.py --wasm program.nt -o program.wasm --safe
