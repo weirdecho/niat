@@ -2705,7 +2705,7 @@ if __name__ == "__main__":
                 sys.exit(1)
             build_ast(files[0], keep_c=keep_c, output=out_path, safe=safe, win=win, cc=cc)
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-v", "--version", "version"):
-        print("Niat Language v1.6.0")
+        print("Niat Language v1.6.1")
     elif len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help", "help"):
         print("Pemakaian:")
         print("  niat                                             (mode interaktif / REPL)")
@@ -2727,7 +2727,7 @@ if __name__ == "__main__":
         kode = proses_impor(sys.argv[1])
         jalankan_niat(kode, sys.argv[2:])
     else:
-        print("Niat Language v1.6.0 — REPL Interaktif (ketik 'keluar' atau 'exit' untuk berhenti)")
+        print("Niat Language v1.6.1 — REPL Interaktif (ketik 'keluar' atau 'exit' untuk berhenti)")
         buffer = []
         while True:
             try:

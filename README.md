@@ -1,4 +1,4 @@
-# Niat Language (.nt) v1.6.0
+# Niat Language (.nt) v1.6.1
 
 [![Niat CI](https://github.com/weirdecho/niat/actions/workflows/ci.yml/badge.svg)](https://github.com/weirdecho/niat/actions/workflows/ci.yml)
 
@@ -13,13 +13,18 @@ Sejak **v1.3.0**, engine **2-pass AST (`niat_ast`)** menjadi *default* untuk `--
 
 ---
 
-## Pembaruan Pasca-v1.6.0 (PR #10 & Hardening)
+## Yang Baru di v1.6.1
 - **5-Gate Zero-Tax Lowering (`niat_ast/codegen_c.py`):** Elisi `niat_tmp_lepas` pada loop numerik murni, bukti interval/konstanta modulo & bagi nol (dengan guard tipe `long` di `_long_interval` untuk sudut tepi `double % k` IEEE-754), *cold-trap* + CSE `niat_bounds_check`, lowering rantai `if/else-if` integer ke `switch`, dan promosi list lokal statis (`static const unsigned char[]` / stack array).
 - **Opsi Backend `--cc <gcc|clang>`:** Tersedia di `niat.py` dan `niat_ast` (default tetap `gcc`; kombinasi `--win --cc` ditolak eksplisit pada keduanya). Dijaga suite regresi permanen `tests/test_perf_gates.py`.
 - **Paritas Statistik vs Rust (ARM64, N = 1.600.000, 15 ronde teracak `seed=42`):** Dengan *bounds checking* aktif pada kedua bahasa (Niat default `safe=True` vs `rustc -O3` / `rustc -O3 -C target-cpu=native -C lto=fat`), `niat --cc clang` berada di zona paritas statistik (uji tanda dua-sisi, α = 0,05):
   - **Arena A (Compiled Math):** **54.18 ms** (IQR 7.26, ~6.4 KB*) vs `rs_O` **54.54 ms** (`med_diff` -4.75 ms, menang 11/15, `p = 0.1185`) dan `rs_nat` **54.17 ms** (`med_diff` -3.26 ms, menang 10/15, `p = 0.3018`).
   - **Arena B (Dynamic RPN Bytecode VM):** **109.94 ms** (IQR 6.87, ~7.4 KB*) vs `rs_O` **110.56 ms** (`med_diff` -2.78 ms, menang 9/15, `p = 0.6072`) dan `rs_nat` **109.19 ms** (`med_diff` -0.95 ms, menang 8/15, `p = 1.0`). Dengan `--unsafe`: **102.38 ms** (~6.8 KB*), memisahkan biaya 19 titik `niat_bounds_check` sebesar **+9.69 ms** (0/15, `p = 6.104e-5`).
   - *\*Ukuran binary `clang` (~6.4–7.4 KB) vs `gcc` (~66 KB) di Linux ARM64 umumnya turut dipengaruhi penyelarasan segmen ELF bawaan linker masing-masing; binary pembanding Rust berukuran ~2.14–4.54 MB.*
+- **Builtin Matematika & Operator Bitwise (PR #8):** Builtin `abs`, `min`, `max`, `sign`, dan `approach` dengan paritas Python/C/WASM, serta operator bitwise `&`, `|`, `^`, `<<`, `>>` dengan pergeseran (*shift*) aman di C dan `--wasm`.
+- **Hardening HTTP Windows & Static Path (PR #9):** Pengetatan validasi jalur berkas statis di server HTTP, pembersihan WinSock lewat `atexit` (`niat_wsa_cleanup`), dan *forward-declaration* `niat_drop` untuk Win32.
+- **Mode Aman Default & Diagnostik Paritas (PR #10):** *(Breaking)* Mode aman kini menjadi default untuk build native (gunakan `--unsafe` untuk menonaktifkan). Tambahan diagnostik `E0014` (tolak tampil/gabung `list` dan `dict` utuh) dan `E0015` (tolak perkalian teks di build), error runtime untuk bagi/modulo nol di hasil build, `coba` menangkap indeks di luar batas, `teks+angka` di mode `run`, operator logika `dan`/`atau`/`bukan` (`&&`/`||`/`!`) serta literal `benar`/`salah` di interpreter, nilai kosong untuk *key* `dict` yang belum ada (selaras dengan hasil build), dan ekspresi gagal yang dilaporkan sebagai error alih-alih dicetak sebagai teks.
+- **Hardening Windows `setjmp` & Diagnostik CI (PR #12):** Penguncian `noinline` pada `niat_throw`/`niat_angka`, perbaikan *newline* `_BATAS_C`, dan diagnostik *crash* otomatis pada job `windows-smoke`.
+- **Migrasi Namespace & CI (PR #13):** Pembaruan URL repositori, *badge* CI, dan GitHub Pages ke `weirdecho/niat`. Suite regresi Linux terverifikasi **`180 passed, 10 subtests passed`** (`WASM 9/9`, `Diagnostic 2/2`, `Runtime 4/4`, `Safety 8/8`, `Hutang 7/7`, `Batch 2 7/7` ASan ON, `v1.5.2 10/10` ASan ON), dengan `win-cross` dan `windows-smoke` lulus.
 
 ## Yang Baru di v1.6.0
 - **Target Windows (`niatWin` Level 1 & Level 2):** Flag `--win` (cross-compile via `x86_64-w64-mingw32-gcc` tanpa `-march=native`/`-flto`, output `.exe`) dan build native Windows (`--build`) dengan `SetConsoleOutputCP(CP_UTF8)` dan `QueryPerformanceCounter()`. Runtime HTTP `niat_ast/http_runtime.c` kini lintas platform memakai **Winsock2 (`WSAPoll()`)**, pemetaan slot `SOCKET` 64-bit aman LLP64, dan linkage `-lws2_32` (`KERNEL32.dll`, `msvcrt.dll`/UCRT, `WS2_32.dll` — tanpa ketergantungan DLL runtime MinGW).
