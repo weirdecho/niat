@@ -24,6 +24,8 @@ jobs:
 
       - name: Probe CPU, PE size, VEH & bisection matrix
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           echo "=== SHARD ${{ matrix.shard }} ==="
           gcc --version | head -n 2
@@ -31,6 +33,7 @@ jobs:
           python - << 'PYEOF'
           import os, platform, re, subprocess, sys, time
           from pathlib import Path
+          shard = os.environ.get("SHARD", "?")
 
           SMOKE_NT = (
               'tampil "halo dari windows"\n'
@@ -69,7 +72,7 @@ jobs:
           dt = time.monotonic() - t0
           sz = os.path.getsize("smoke_win.exe")
           cpu = platform.processor()
-          print(f"META shard=${{{{ matrix.shard }}}} size={sz} compile_s={dt:.2f} cpu={cpu!r}", flush=True)
+          print(f"META shard={shard} size={sz} compile_s={dt:.2f} cpu={cpu!r}", flush=True)
 
           r = subprocess.run(["./smoke_win.exe"], capture_output=True, text=True)
           u32 = r.returncode & 0xFFFFFFFF
@@ -78,10 +81,10 @@ jobs:
           if r.returncode == 0:
               expected = ["halo dari windows", "waktu_ok", "1", "nilai", "satu", "dua", "tangkap_ok"]
               assert r.stdout.splitlines() == expected, f"Mismatch: {r.stdout!r}"
-              print(f"SHARD_PASS shard=${{{{ matrix.shard }}}} size={sz} cpu={cpu!r}", flush=True)
+              print(f"SHARD_PASS shard={shard} size={sz} cpu={cpu!r}", flush=True)
               sys.exit(0)
 
-          print(f"=== CRASH DETECTED ON SHARD ${{{{ matrix.shard }}}} ===", flush=True)
+          print(f"=== CRASH DETECTED ON SHARD {shard} ===", flush=True)
           obj_p = subprocess.run(["objdump", "-p", "smoke_win.exe"], capture_output=True, text=True)
           for line in obj_p.stdout.splitlines():
               if "ImageBase" in line or "DLL Name" in line:
@@ -148,12 +151,12 @@ jobs:
               markers = [
                   ('printf("%s\\n", "halo dari windows");', '[CHK] 1:hello'),
                   ('w = niat_waktu_ms();', '[CHK] 2:waktu_ms'),
-                  ('niat_dict_clone(&d);', '[CHK] 3:dict_clone'),
+                  ('{ NiatDict _nd_cp = niat_dict_clone(&d);', '[CHK] 3:dict_clone'),
                   ('niat_str_list_push(&_nl, &_nl_len, &_nl_cap, "satu");', '[CHK] 4:list_xs'),
                   ('if (setjmp(', '[CHK] 5:before_setjmp'),
                   ('z = niat_angka(', '[CHK] 6:in_try'),
                   ('niat_tmp_lepas(_niat_try_tm);', '[CHK] 7:in_catch'),
-                  ('niat_dict_free(&d);', '[CHK] 8:cleanup'),
+                  ('    niat_dict_free(&d);\n    niat_dict_free(&d2);', '[CHK] 8:cleanup'),
                   ('return 0;', '[CHK] 9:done'),
               ]
               for needle, label in markers:
