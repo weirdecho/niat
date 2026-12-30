@@ -1,0 +1,279 @@
+name: Diag Windows Crash (temporary)
+
+on:
+  push:
+    branches:
+      - diag/win-crash
+  workflow_dispatch:
+
+jobs:
+  win-diag:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Probe CPU, PE size, VEH & bisection matrix
+        shell: bash
+        run: |
+          echo "=== SHARD ${{ matrix.shard }} ==="
+          gcc --version | head -n 2
+          cmd //c ver || true
+          python - << 'PYEOF'
+          import os, platform, re, subprocess, sys, time
+          from pathlib import Path
+
+          SMOKE_NT = (
+              'tampil "halo dari windows"\n'
+              'w = waktu_ms()\n'
+              'jika w >= 0\n'
+              '    tampil "waktu_ok"\n'
+              'selesai\n'
+              'a = [10]\n'
+              'a[0] %= 3\n'
+              'tampil a[0]\n'
+              'd = {"k": "nilai"}\n'
+              'd2 = d\n'
+              'tampil d2["k"]\n'
+              'xs = ["satu", "dua"]\n'
+              'untuk setiap x di xs\n'
+              '    xs = ["ganti"]\n'
+              '    tampil x\n'
+              'selesai\n'
+              'coba\n'
+              '    z = angka("bukan_angka")\n'
+              '    tampil z\n'
+              'tangkap\n'
+              '    tampil "tangkap_ok"\n'
+              'selesai\n'
+          )
+          NO_TRY_NT = SMOKE_NT.split("coba\n", 1)[0]
+
+          Path("smoke_win.nt").write_text(SMOKE_NT, encoding="utf-8")
+          Path("smoke_notry.nt").write_text(NO_TRY_NT, encoding="utf-8")
+
+          t0 = time.monotonic()
+          subprocess.run(
+              [sys.executable, "niat.py", "--build", "smoke_win.nt", "--keep-c", "-o", "smoke_win.exe"],
+              check=True,
+          )
+          dt = time.monotonic() - t0
+          sz = os.path.getsize("smoke_win.exe")
+          cpu = platform.processor()
+          print(f"META shard=${{{{ matrix.shard }}}} size={sz} compile_s={dt:.2f} cpu={cpu!r}", flush=True)
+
+          r = subprocess.run(["./smoke_win.exe"], capture_output=True, text=True)
+          u32 = r.returncode & 0xFFFFFFFF
+          print(f"DEFAULT rc={r.returncode} (hex=0x{u32:08X}) out={r.stdout!r} err={r.stderr!r}", flush=True)
+
+          if r.returncode == 0:
+              expected = ["halo dari windows", "waktu_ok", "1", "nilai", "satu", "dua", "tangkap_ok"]
+              assert r.stdout.splitlines() == expected, f"Mismatch: {r.stdout!r}"
+              print(f"SHARD_PASS shard=${{{{ matrix.shard }}}} size={sz} cpu={cpu!r}", flush=True)
+              sys.exit(0)
+
+          print(f"=== CRASH DETECTED ON SHARD ${{{{ matrix.shard }}}} ===", flush=True)
+          obj_p = subprocess.run(["objdump", "-p", "smoke_win.exe"], capture_output=True, text=True)
+          for line in obj_p.stdout.splitlines():
+              if "ImageBase" in line or "DLL Name" in line:
+                  print(line, flush=True)
+
+          src = Path("smoke_win.exe.c").read_text(encoding="utf-8")
+
+          veh_decl = (
+              "#include <stdint.h>\n"
+              "#ifdef _WIN32\n"
+              "#include <windows.h>\n"
+              "static LONG WINAPI _diag_veh(EXCEPTION_POINTERS* ep) {\n"
+              "    DWORD code = ep->ExceptionRecord->ExceptionCode;\n"
+              "    if (code < 0x80000000UL) return EXCEPTION_CONTINUE_SEARCH;\n"
+              "    uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;\n"
+              "    HMODULE mod = NULL;\n"
+              "    char modname[MAX_PATH] = \"<unknown>\";\n"
+              "    uintptr_t rva = 0;\n"
+              "    if (GetModuleHandleExA(\n"
+              "            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |\n"
+              "            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,\n"
+              "            (LPCSTR)addr, &mod) && mod) {\n"
+              "        GetModuleFileNameA(mod, modname, MAX_PATH);\n"
+              "        rva = addr - (uintptr_t)mod;\n"
+              "    }\n"
+              "    const char* tag = (code == 0x80000026UL) ? \"STATUS_LONGJUMP\" : \"EXC\";\n"
+              "    fprintf(stderr,\n"
+              "        \"[VEH:%s] code=0x%08lX addr=0x%llX mod=%s base=0x%llX rva=0x%llX\\n\"\n"
+              "        \"[VEH:%s] RIP=0x%llX RSP=0x%llX RBP=0x%llX RCX=0x%llX RDX=0x%llX RAX=0x%llX\\n\",\n"
+              "        tag, (unsigned long)code, (unsigned long long)addr, modname,\n"
+              "        (unsigned long long)(uintptr_t)mod, (unsigned long long)rva,\n"
+              "        tag, (unsigned long long)ep->ContextRecord->Rip,\n"
+              "        (unsigned long long)ep->ContextRecord->Rsp,\n"
+              "        (unsigned long long)ep->ContextRecord->Rbp,\n"
+              "        (unsigned long long)ep->ContextRecord->Rcx,\n"
+              "        (unsigned long long)ep->ContextRecord->Rdx,\n"
+              "        (unsigned long long)ep->ContextRecord->Rax);\n"
+              "    if (ep->ExceptionRecord->NumberParameters >= 2 && code == 0xC0000005UL) {\n"
+              "        fprintf(stderr, \"[VEH:AV] kind=%llu target=0x%llX\\n\",\n"
+              "            (unsigned long long)ep->ExceptionRecord->ExceptionInformation[0],\n"
+              "            (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);\n"
+              "    }\n"
+              "    fflush(stderr);\n"
+              "    return EXCEPTION_CONTINUE_SEARCH;\n"
+              "}\n"
+              "#endif\n"
+          )
+
+          m_main = re.search(r"int main\(int argc, char\*\* argv\) \{", src)
+          if m_main:
+              head = src[:m_main.start()]
+              body = src[m_main.start():]
+              body = body.replace(
+                  "int main(int argc, char** argv) {",
+                  "int main(int argc, char** argv) {\n"
+                  "    setvbuf(stdout, NULL, _IONBF, 0);\n"
+                  "    setvbuf(stderr, NULL, _IONBF, 0);\n"
+                  "#ifdef _WIN32\n"
+                  "    AddVectoredExceptionHandler(1, _diag_veh);\n"
+                  "#endif\n"
+                  "    fprintf(stderr, \"[CHK] 0:start\\n\");",
+                  1,
+              )
+              markers = [
+                  ('printf("%s\\n", "halo dari windows");', '[CHK] 1:hello'),
+                  ('w = niat_waktu_ms();', '[CHK] 2:waktu_ms'),
+                  ('niat_dict_clone(&d);', '[CHK] 3:dict_clone'),
+                  ('niat_str_list_push(&_nl, &_nl_len, &_nl_cap, "satu");', '[CHK] 4:list_xs'),
+                  ('if (setjmp(', '[CHK] 5:before_setjmp'),
+                  ('z = niat_angka(', '[CHK] 6:in_try'),
+                  ('niat_tmp_lepas(_niat_try_tm);', '[CHK] 7:in_catch'),
+                  ('niat_dict_free(&d);', '[CHK] 8:cleanup'),
+                  ('return 0;', '[CHK] 9:done'),
+              ]
+              for needle, label in markers:
+                  if needle in body:
+                      if label == '[CHK] 8:cleanup':
+                          body = body.replace(
+                              needle,
+                              'fprintf(stderr, "[CHK] 8:cleanup xs_len=%ld xs=%p\\n", xs_len, (void*)xs);\n    ' + needle,
+                              1,
+                          )
+                      else:
+                          body = body.replace(needle, f'fprintf(stderr, "{label}\\n");\n    ' + needle, 1)
+              Path("smoke_veh.c").write_text(head + veh_decl + body, encoding="utf-8")
+          else:
+              Path("smoke_veh.c").write_text(src, encoding="utf-8")
+
+          Path("smoke_nocp.c").write_text(
+              src.replace("SetConsoleOutputCP(CP_UTF8);", "/* no cp */", 1),
+              encoding="utf-8",
+          )
+
+          thunk_helper = (
+              "#if defined(__GNUC__) || defined(__clang__)\n"
+              "__attribute__((noinline))\n"
+              "#endif\n"
+              "static int _niat_try_run(void (*fn)(void*), void* ctx) {\n"
+              "    int prev_in_try = _niat_in_try;\n"
+              "    jmp_buf* prev_jb = _niat_jmp_top;\n"
+              "    NiatStrScope* prev_sc = _niat_try_sc_target;\n"
+              "    jmp_buf jb;\n"
+              "    _niat_try_sc_target = _niat_scope_top;\n"
+              "    _niat_jmp_top = &jb;\n"
+              "    _niat_in_try = 1;\n"
+              "    if (setjmp(jb) == 0) {\n"
+              "        fn(ctx);\n"
+              "        _niat_in_try = prev_in_try;\n"
+              "        _niat_jmp_top = prev_jb;\n"
+              "        _niat_try_sc_target = prev_sc;\n"
+              "        return 0;\n"
+              "    }\n"
+              "    _niat_in_try = prev_in_try;\n"
+              "    _niat_jmp_top = prev_jb;\n"
+              "    _niat_try_sc_target = prev_sc;\n"
+              "    return 1;\n"
+              "}\n"
+              "typedef struct { double* z; } _NiatTryCtx1;\n"
+              "#if defined(__GNUC__) || defined(__clang__)\n"
+              "__attribute__((noinline))\n"
+              "#endif\n"
+              "static void _niat_try_body_1(void* _raw) {\n"
+              "    _NiatTryCtx1* _c = (_NiatTryCtx1*)_raw;\n"
+              "    *_c->z = niat_angka(\"bukan_angka\");\n"
+              "    printf(\"%s\\n\", niat_str_auto((double)(*_c->z)));\n"
+              "}\n"
+          )
+          thunk_call = (
+              "    {\n"
+              "        size_t _niat_try_tm = niat_tmp_mark();\n"
+              "        _NiatTryCtx1 _ctx_1 = { &z };\n"
+              "        if (_niat_try_run(_niat_try_body_1, &_ctx_1) != 0) {\n"
+              "            niat_tmp_lepas(_niat_try_tm);\n"
+              "            printf(\"%s\\n\", \"tangkap_ok\");\n"
+              "        }\n"
+              "    }"
+          )
+          pat_try = re.compile(r"(?m)^    \{\n        size_t _niat_try_tm = niat_tmp_mark\(\);.*?^    \}", re.S)
+          if m_main and pat_try.search(src):
+              thunk_src = src.replace("int main(int argc, char** argv) {", thunk_helper + "int main(int argc, char** argv) {", 1)
+              thunk_src = pat_try.sub(lambda _m: thunk_call, thunk_src, count=1)
+              Path("smoke_thunk.c").write_text(thunk_src, encoding="utf-8")
+              has_thunk = True
+          else:
+              has_thunk = False
+              print("WARN: pola blok try untuk smoke_thunk.c tidak cocok", flush=True)
+
+          subprocess.run(
+              [sys.executable, "niat.py", "--build", "smoke_notry.nt", "--keep-c", "-o", "smoke_notry.exe"],
+              check=True,
+          )
+
+          def get_image_base(exe):
+              p = subprocess.run(["objdump", "-p", exe], capture_output=True, text=True)
+              m = re.search(r"ImageBase\s+([0-9a-fA-F]+)", p.stdout)
+              return int(m.group(1), 16) if m else 0x140000000
+
+          matrix = [
+              ("veh_O3_march_lto", "smoke_veh.c", ["-O3", "-march=native", "-flto", "-g"]),
+              ("veh_O3_g", "smoke_veh.c", ["-O3", "-g"]),
+              ("veh_O2_g", "smoke_veh.c", ["-O2", "-g"]),
+              ("veh_O0_g", "smoke_veh.c", ["-O0", "-g"]),
+              ("nostrip_O3", "smoke_win.exe.c", ["-O3"]),
+              ("no_cp_O3", "smoke_nocp.c", ["-O3", "-s"]),
+              ("no_try_O3", "smoke_notry.exe.c", ["-O3", "-s"]),
+          ]
+          if has_thunk:
+              matrix.append(("thunk_O3", "smoke_thunk.c", ["-O3", "-s"]))
+
+          for tag, cfile, flags in matrix:
+              exe = f"bisect_{tag}.exe"
+              bc = subprocess.run(["gcc", *flags, cfile, "-o", exe, "-lm"], capture_output=True, text=True)
+              if bc.returncode != 0:
+                  print(f"AB[{tag}] COMPILE_FAIL rc={bc.returncode}: {bc.stderr}", flush=True)
+                  continue
+              rr = subprocess.run([f"./{exe}"], capture_output=True, text=True)
+              print(
+                  f"AB[{tag}] rc={rr.returncode} (hex=0x{rr.returncode & 0xFFFFFFFF:08X}) "
+                  f"size={os.path.getsize(exe)} out={rr.stdout!r}\n--- err[{tag}] ---\n{rr.stderr}",
+                  flush=True,
+              )
+              if rr.returncode != 0 and tag.startswith("veh_"):
+                  for m_av in re.finditer(r"\[VEH:EXC\] code=0xC0000005 addr=0x([0-9A-Fa-f]+) mod=([^\s]+) .*?rva=0x([0-9A-Fa-f]+)", rr.stderr):
+                      mod_path, rva_val = m_av.group(2), int(m_av.group(3), 16)
+                      if mod_path.lower().endswith(".exe"):
+                          vma = get_image_base(exe) + rva_val
+                          a2l = subprocess.run(["addr2line", "-e", exe, "-f", "-i", hex(vma)], capture_output=True, text=True)
+                          print(f"ADDR2LINE[{tag}] vma={hex(vma)}:\n{a2l.stdout}{a2l.stderr}", flush=True)
+                          dis = subprocess.run(
+                              ["objdump", "-d", f"--start-address={hex(max(vma - 24, 0))}", f"--stop-address={hex(vma + 24)}", exe],
+                              capture_output=True, text=True,
+                          )
+                          print(f"OBJDUMP[{tag}]:\n{dis.stdout}", flush=True)
+          sys.exit(1)
+          PYEOF
