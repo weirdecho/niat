@@ -1,11 +1,11 @@
 # Niat Language (.nt) v1.6.0
 
-[![Niat CI](https://github.com/weirdechomedia-maker/niat/actions/workflows/ci.yml/badge.svg)](https://github.com/weirdechomedia-maker/niat/actions/workflows/ci.yml)
+[![Niat CI](https://github.com/weirdecho/niat/actions/workflows/ci.yml/badge.svg)](https://github.com/weirdecho/niat/actions/workflows/ci.yml)
 
-- **Live Playground:** [https://weirdechomedia-maker.github.io/niat/](https://weirdechomedia-maker.github.io/niat/)
-- **Bandingkan Bahasa:** [https://weirdechomedia-maker.github.io/niat/compare.html](https://weirdechomedia-maker.github.io/niat/compare.html)
-- **Demo Game WASM (NIAT ASTRO):** [https://weirdechomedia-maker.github.io/niat/astro.html](https://weirdechomedia-maker.github.io/niat/astro.html) *(0-import freestanding WASM, ~33 KB)*
-- **Demo Visual Race (NIAT vs JS):** [https://weirdechomedia-maker.github.io/niat/race.html](https://weirdechomedia-maker.github.io/niat/race.html) *(N-Body WASM 5.3 KB, 0-import, Fair JIT Benchmark)*
+- **Live Playground:** [https://weirdecho.github.io/niat/](https://weirdecho.github.io/niat/)
+- **Bandingkan Bahasa:** [https://weirdecho.github.io/niat/compare.html](https://weirdecho.github.io/niat/compare.html)
+- **Demo Game WASM (NIAT ASTRO):** [https://weirdecho.github.io/niat/astro.html](https://weirdecho.github.io/niat/astro.html) *(0-import freestanding WASM, ~33 KB)*
+- **Demo Visual Race (NIAT vs JS):** [https://weirdecho.github.io/niat/race.html](https://weirdecho.github.io/niat/race.html) *(N-Body WASM 5.3 KB, 0-import, Fair JIT Benchmark)*
 
 **Niat** adalah bahasa pemrograman ringan **Bilingual (Bahasa Indonesia & English)** dengan *interpreter* Python, *transpiler/compiler* native via **C (`gcc -O3 -march=native -flto -s`, ~66 KB di Linux; atau `--cc clang`, ~6–8 KB di Linux ARM64)**, target **Windows `.exe` (`--win` / MinGW-w64, ~20 KB native / ~62 KB cross-compile)**, serta *compiler* **WebAssembly freestanding (`--wasm`)** tanpa `libc`/POSIX (0 import).
 
@@ -67,7 +67,7 @@ Sejak **v1.3.0**, engine **2-pass AST (`niat_ast`)** menjadi *default* untuk `--
   - **`bench.nt` aman di browser** (10.000 iterasi di mode browser; gunakan **Wasm Bench** atau `niat --build` untuk 10 juta iterasi).
   - Deteksi output kosong otomatis dengan pesan `[info]` saat menjalankan file modul murni seperti `rumus_kasir.nt` dan `matematika.nt`.
 - **Halaman Bandingkan Bahasa (`docs/compare.html`):** Perbandingan interaktif responsif HP/Desktop antara **Niat (ID/EN)** vs **Python** vs **JavaScript** vs **C** pada 4 studi kasus: *FizzBuzz*, *Piramida Bintang*, *Fungsi & Modul*, dan *Error Handling*.
-- **Demo Game WebAssembly (NIAT ASTRO v3):** [https://weirdechomedia-maker.github.io/niat/astro.html](https://weirdechomedia-maker.github.io/niat/astro.html) — *arcade shooter* (`game.nt` → `niat_astro.wasm`, ~32.7 KB, 0 `libc`/import) lengkap dengan panel telemetri FPS, RAM, *stress test*, dan *headless benchmark*.
+- **Demo Game WebAssembly (NIAT ASTRO v3):** [https://weirdecho.github.io/niat/astro.html](https://weirdecho.github.io/niat/astro.html) — *arcade shooter* (`game.nt` → `niat_astro.wasm`, ~32.7 KB, 0 `libc`/import) lengkap dengan panel telemetri FPS, RAM, *stress test*, dan *headless benchmark*.
 
 ## Riwayat Rilis Sebelumnya (v1.3.x & v1.2)
 
